@@ -1,0 +1,840 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.Flixel;
+import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
+import org.flixelgdx.backend.gpu.FlixelGpuTexture;
+import org.flixelgdx.backend.gpu.FlixelRingAllocator;
+import org.flixelgdx.collections.FlixelArray;
+import org.flixelgdx.collections.FlixelLongMap;
+import org.flixelgdx.g3d.math.FlixelMatrix3d;
+import org.flixelgdx.graphics.FlixelImage;
+import org.flixelgdx.graphics.FlixelTexture;
+import org.flixelgdx.graphics.FlixelUniformBuffer;
+import org.flixelgdx.math.FlixelMatrix;
+import org.flixelgdx.util.FlixelColor;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import io.github.stringdotjar.jwebgpu.GpuAddressMode;
+import io.github.stringdotjar.jwebgpu.GpuBindGroupDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuBindGroupLayout;
+import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutEntry;
+import io.github.stringdotjar.jwebgpu.GpuBuffer;
+import io.github.stringdotjar.jwebgpu.GpuBufferBindingType;
+import io.github.stringdotjar.jwebgpu.GpuBufferDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuBufferUsage;
+import io.github.stringdotjar.jwebgpu.GpuCallbackMode;
+import io.github.stringdotjar.jwebgpu.GpuColorWriteMask;
+import io.github.stringdotjar.jwebgpu.GpuCommandEncoder;
+import io.github.stringdotjar.jwebgpu.GpuCompareFunction;
+import io.github.stringdotjar.jwebgpu.GpuCullMode;
+import io.github.stringdotjar.jwebgpu.GpuDepthStencilState;
+import io.github.stringdotjar.jwebgpu.GpuDevice;
+import io.github.stringdotjar.jwebgpu.GpuErrorFilter;
+import io.github.stringdotjar.jwebgpu.GpuErrorType;
+import io.github.stringdotjar.jwebgpu.GpuFilterMode;
+import io.github.stringdotjar.jwebgpu.GpuFragmentState;
+import io.github.stringdotjar.jwebgpu.GpuFrontFace;
+import io.github.stringdotjar.jwebgpu.GpuIndexFormat;
+import io.github.stringdotjar.jwebgpu.GpuLimits;
+import io.github.stringdotjar.jwebgpu.GpuLoadOp;
+import io.github.stringdotjar.jwebgpu.GpuMipmapFilterMode;
+import io.github.stringdotjar.jwebgpu.GpuOptionalBool;
+import io.github.stringdotjar.jwebgpu.GpuPipelineLayoutDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuPopErrorScopeStatus;
+import io.github.stringdotjar.jwebgpu.GpuPrimitiveTopology;
+import io.github.stringdotjar.jwebgpu.GpuQueue;
+import io.github.stringdotjar.jwebgpu.GpuRenderPassColorAttachment;
+import io.github.stringdotjar.jwebgpu.GpuRenderPassDepthStencilAttachment;
+import io.github.stringdotjar.jwebgpu.GpuRenderPassDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuRenderPassEncoder;
+import io.github.stringdotjar.jwebgpu.GpuRenderPipeline;
+import io.github.stringdotjar.jwebgpu.GpuRenderPipelineDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuSampler;
+import io.github.stringdotjar.jwebgpu.GpuSamplerBindingType;
+import io.github.stringdotjar.jwebgpu.GpuSamplerDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuShaderModuleDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuShaderSourceWGSL;
+import io.github.stringdotjar.jwebgpu.GpuShaderStage;
+import io.github.stringdotjar.jwebgpu.GpuStoreOp;
+import io.github.stringdotjar.jwebgpu.GpuTexture;
+import io.github.stringdotjar.jwebgpu.GpuTextureDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuTextureDimension;
+import io.github.stringdotjar.jwebgpu.GpuTextureFormat;
+import io.github.stringdotjar.jwebgpu.GpuTextureSampleType;
+import io.github.stringdotjar.jwebgpu.GpuTextureUsage;
+import io.github.stringdotjar.jwebgpu.GpuTextureView;
+import io.github.stringdotjar.jwebgpu.GpuTextureViewDimension;
+import io.github.stringdotjar.jwebgpu.GpuVertexAttribute;
+import io.github.stringdotjar.jwebgpu.GpuVertexBufferLayout;
+import io.github.stringdotjar.jwebgpu.GpuVertexFormat;
+import io.github.stringdotjar.jwebgpu.GpuVertexStepMode;
+
+/**
+ * Draws meshes into a 3D scene; the object a 3D object receives in {@link IFlixelBasic3d#draw3d(FlixelRenderer3d)}.
+ *
+ * <p>Think of it as the 3D version of the 2D batch: a 2D object hands pictures to the batch, and a 3D object hands
+ * meshes to the renderer with {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix)}. There is one renderer for
+ * the whole game. Once per frame, before any 2D camera draws, it renders every visible {@link FlixelScene3d} into
+ * the scene's own color and depth targets; the scene then shows the result through the 2D batch.
+ *
+ * <h2>How a frame is recorded</h2>
+ *
+ * <p>The renderer borrows the frame's command encoder from the framework's WebGPU renderer for a moment (an
+ * <em>external pass</em>) and records one render pass per scene. Everything a draw needs is prepared so that drawing
+ * creates no objects:
+ *
+ * <ul>
+ *   <li><b>Uniforms</b> (the camera and lights of each scene, and the matrices of each object) are copied into one
+ *       ring buffer, each at its own aligned offset, and bound with dynamic offsets. The ring is rewound every frame
+ *       and grows (once, between frames) when a frame did not fit.</li>
+ *   <li><b>Pipelines</b> are built once per combination of shader, vertex layout, color and depth format and culling,
+ *       then looked up by a number.</li>
+ *   <li><b>Bind groups</b> are built once per material and rebuilt only when its texture (or the ring) changes.</li>
+ *   <li><b>Meshes</b> are uploaded once, and a material's own values only when they change.</li>
+ * </ul>
+ *
+ * <p>When the active graphics backend is not the WebGPU renderer (for example in tests or a headless run), nothing is
+ * recorded: {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix)} only counts the request.
+ */
+public final class FlixelRenderer3d {
+
+  /** The color format of a scene's color target, the same as every framework render target. */
+  static final GpuTextureFormat COLOR_FORMAT = GpuTextureFormat.RGBA8_UNORM;
+
+  /** The format of a scene's depth target. */
+  static final GpuTextureFormat DEPTH_FORMAT = GpuTextureFormat.DEPTH24_PLUS;
+
+  private static final long INITIAL_RING_BYTES = 256L << 10;
+  private static final long MAX_RING_BYTES = 64L << 20;
+  private static final int FRAME_INTS = FlixelWgsl3d.FRAME_SIZE / 4;
+  private static final int OBJECT_INTS = FlixelWgsl3d.OBJECT_SIZE / 4;
+  private static final int LIGHT_INTS = FlixelWgsl3d.LIGHT_SIZE / 4;
+  private static final int LIGHTS_START = FlixelWgsl3d.LIGHTS_OFFSET / 4;
+  private static final int LIGHT_DIRECTIONAL = 0;
+
+  private long ringBytes = INITIAL_RING_BYTES;
+  private long frameOffset;
+
+  private final FlixelLongMap<GpuRenderPipeline> pipelines = new FlixelLongMap<>();
+  private final FlixelArray<FlixelShader3d> builtShaders = new FlixelArray<>(FlixelShader3d[]::new);
+  private final FlixelMatrix inverse = new FlixelMatrix();
+  private final int[] frameData = new int[FRAME_INTS];
+  private final int[] objectData = new int[OBJECT_INTS];
+  private final float[] colorData = new float[4];
+  private final int[] dynamicOffsets = new int[2];
+  private final GpuLimits limits = new GpuLimits();
+  private final GpuBufferDescriptor bufferDescriptor = new GpuBufferDescriptor();
+  private final GpuTextureDescriptor textureDescriptor = new GpuTextureDescriptor();
+  private final GpuSamplerDescriptor samplerDescriptor = new GpuSamplerDescriptor();
+  private final GpuBindGroupLayoutDescriptor layoutDescriptor = new GpuBindGroupLayoutDescriptor(5);
+  private final GpuPipelineLayoutDescriptor pipelineLayoutDescriptor = new GpuPipelineLayoutDescriptor(2);
+  private final GpuBindGroupDescriptor groupDescriptor = new GpuBindGroupDescriptor(5);
+  private final GpuShaderModuleDescriptor moduleDescriptor = new GpuShaderModuleDescriptor();
+  private final GpuShaderSourceWGSL wgsl = new GpuShaderSourceWGSL();
+  private final GpuRenderPipelineDescriptor pipelineDescriptor = new GpuRenderPipelineDescriptor();
+  private final GpuFragmentState fragment = new GpuFragmentState(0, 1);
+  private final GpuDepthStencilState depthState = new GpuDepthStencilState();
+  private final GpuVertexBufferLayout vertexLayout = new GpuVertexBufferLayout(3);
+  private final GpuRenderPassDescriptor passDescriptor = new GpuRenderPassDescriptor(1);
+  private final GpuRenderPassDepthStencilAttachment depthAttachment = new GpuRenderPassDepthStencilAttachment();
+
+  @Nullable
+  private GpuDevice device;
+  @Nullable
+  private GpuQueue queue;
+  @Nullable
+  private GpuBuffer ring;
+  @Nullable
+  private FlixelRingAllocator allocator;
+  @Nullable
+  private GpuBindGroupLayout frameworkLayout;
+  @Nullable
+  private GpuSampler nearestSampler;
+  @Nullable
+  private GpuSampler linearSampler;
+  @Nullable
+  private FlixelTexture white;
+  @Nullable
+  private GpuRenderPassEncoder pass;
+  @Nullable
+  private GpuRenderPipeline lastPipeline;
+  @Nullable
+  private FlixelScene3d scene;
+  private int generation;
+  private int uniformAlignment = 256;
+  private int drawCount;
+  private int frameDraws;
+
+  private boolean recording;
+  private boolean ringFull;
+  private boolean ringWarned;
+
+  /** Creates the renderer. The game has one, owned by the 3D scene manager. */
+  FlixelRenderer3d() {
+    vertexLayout.arrayStride = FlixelWgsl3d.VERTEX_STRIDE;
+    vertexLayout.stepMode = GpuVertexStepMode.VERTEX;
+    vertexLayout.attributeCount = 3;
+    setAttribute(vertexLayout.attributes[0], GpuVertexFormat.FLOAT32X3, 0L, 0);
+    setAttribute(vertexLayout.attributes[1], GpuVertexFormat.FLOAT32X3, 12L, 1);
+    setAttribute(vertexLayout.attributes[2], GpuVertexFormat.FLOAT32X2, 24L, 2);
+    depthState.format = DEPTH_FORMAT;
+    depthState.depthWriteEnabled = GpuOptionalBool.TRUE;
+    depthState.depthCompare = GpuCompareFunction.LESS;
+    pipelineDescriptor.vertex.bufferCount = 1;
+    pipelineDescriptor.vertex.buffers[0] = vertexLayout;
+    pipelineDescriptor.primitive.topology = GpuPrimitiveTopology.TRIANGLE_LIST;
+    pipelineDescriptor.primitive.frontFace = GpuFrontFace.CCW;
+    pipelineDescriptor.depthStencil = depthState;
+    pipelineDescriptor.fragment = fragment;
+    fragment.entryPoint = FlixelWgsl3d.FRAGMENT_ENTRY;
+    fragment.targetCount = 1;
+    fragment.targets[0].format = COLOR_FORMAT;
+    fragment.targets[0].writeMask = GpuColorWriteMask.ALL;
+    fragment.targets[0].blend = null;
+    depthAttachment.depthLoadOp = GpuLoadOp.CLEAR;
+    depthAttachment.depthStoreOp = GpuStoreOp.DISCARD;
+    depthAttachment.depthClearValue = 1f;
+    passDescriptor.colorAttachmentCount = 1;
+    passDescriptor.depthStencilAttachment = depthAttachment;
+  }
+
+  /**
+   * Draws a mesh with a material, placed in the world by a matrix.
+   *
+   * <p>Call it only from {@link IFlixelBasic3d#draw3d(FlixelRenderer3d)}. Nothing is drawn (but the request still
+   * counts in {@link #getDrawCount()}) when the mesh or material was destroyed, the material's shader cannot be used,
+   * or no GPU renderer is active.
+   *
+   * @param mesh The shape to draw.
+   * @param material How its surface looks.
+   * @param world The matrix that places the mesh in the world, usually {@link FlixelObject3d#getWorldMatrix()}. It is
+   *     copied, so it may be changed right after this call.
+   */
+  public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world) {
+    drawCount++;
+    if (!recording || mesh.isDestroyed() || material.isDestroyed()) {
+      return;
+    }
+    FlixelShader3d shader = material.getShader();
+    if (!shader.isValid() || !prepareShader(shader)) {
+      return;
+    }
+    if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
+      return;
+    }
+    GpuRenderPipeline pipeline = getPipeline(shader, material.isDoubleSided());
+    if (pipeline == null || !prepareMaterial(material, shader)) {
+      return;
+    }
+    writeObject(world);
+    long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
+    if (objectOffset < 0L) {
+      overflow();
+      return;
+    }
+    queue.writeBuffer(ring, objectOffset, objectData, 0, OBJECT_INTS);
+    if (pipeline != lastPipeline) {
+      pass.setPipeline(pipeline);
+      lastPipeline = pipeline;
+    }
+    dynamicOffsets[0] = (int) frameOffset;
+    dynamicOffsets[1] = (int) objectOffset;
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, material.frameworkGroup, dynamicOffsets, 2);
+    if (material.shaderGroup != null) {
+      pass.setBindGroup(FlixelWgsl3d.SHADER_GROUP, material.shaderGroup);
+    }
+    GpuBuffer vertices = mesh.getVertexBuffer();
+    GpuBuffer indices = mesh.getIndexBuffer();
+    pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
+    pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
+    pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
+    frameDraws++;
+  }
+
+  /**
+   * Prepares for a new frame on the given GPU renderer: rebuilds the shared GPU objects after a device change, grows
+   * the uniform ring when the last frame did not fit, and rewinds it.
+   *
+   * @param gpu The framework's WebGPU renderer.
+   * @return {@code false} when there is no device to draw with.
+   */
+  boolean beginFrame(@NotNull FlixelGpuGraphics gpu) {
+    GpuDevice current = gpu.getDevice();
+    if (current == null) {
+      return false;
+    }
+    if (current != device) {
+      createDeviceObjects(gpu, current);
+    } else if (ringFull) {
+      growRing();
+    }
+    ringFull = false;
+    frameDraws = 0;
+    allocator.reset();
+    return true;
+  }
+
+  /**
+   * Records one scene: writes its frame uniform, opens a render pass on its color and depth targets, lets every
+   * visible child draw, and always ends the pass again.
+   *
+   * @param target The scene to render.
+   * @param encoder The frame's command encoder, borrowed through an external pass.
+   */
+  void renderScene(@NotNull FlixelScene3d target, @NotNull GpuCommandEncoder encoder) {
+    if (!target.prepareTargets(this)) {
+      return;
+    }
+    FlixelCamera3d camera = target.getCamera();
+    camera.setAspect(target.getWidth() / target.getHeight());
+    writeFrame(target, camera);
+    long offset = allocator.allocate(FlixelWgsl3d.FRAME_SIZE, uniformAlignment);
+    if (offset < 0L) {
+      overflow();
+      return;
+    }
+    frameOffset = offset;
+    queue.writeBuffer(ring, offset, frameData, 0, FRAME_INTS);
+
+    GpuRenderPassColorAttachment color = passDescriptor.colorAttachments[0];
+    color.view = target.getColorView();
+    color.loadOp = GpuLoadOp.CLEAR;
+    color.storeOp = GpuStoreOp.STORE;
+    FlixelColor background = target.getBackgroundColor();
+    color.clearValue.r = background.getRed();
+    color.clearValue.g = background.getGreen();
+    color.clearValue.b = background.getBlue();
+    color.clearValue.a = background.getAlpha();
+    depthAttachment.view = target.getDepthView();
+    pass = pass == null ? encoder.beginRenderPass(passDescriptor) : encoder.beginRenderPass(passDescriptor, pass);
+    scene = target;
+    lastPipeline = null;
+    drawCount = 0;
+    recording = true;
+    try {
+      target.drawChildren(this);
+    } finally {
+      recording = false;
+      scene = null;
+      pass.end();
+      color.view = null;
+      depthAttachment.view = null;
+    }
+  }
+
+  /**
+   * Runs the 3D draw of a scene's children without a GPU, so only {@link #getDrawCount()} changes. Used when no GPU
+   * renderer is active, and by tests.
+   *
+   * @param target The scene whose children to walk.
+   */
+  void countScene(@NotNull FlixelScene3d target) {
+    scene = target;
+    drawCount = 0;
+    try {
+      target.drawChildren(this);
+    } finally {
+      scene = null;
+    }
+  }
+
+  /**
+   * Creates a depth texture for a scene's targets.
+   *
+   * @param width The width in pixels.
+   * @param height The height in pixels.
+   * @return The new texture, owned by the caller.
+   */
+  @NotNull
+  GpuTexture createDepthTexture(int width, int height) {
+    textureDescriptor.reset();
+    textureDescriptor.label = "flixel3d depth";
+    textureDescriptor.usage = GpuTextureUsage.RENDER_ATTACHMENT;
+    textureDescriptor.dimension = GpuTextureDimension.D2;
+    textureDescriptor.size.width = width;
+    textureDescriptor.size.height = height;
+    textureDescriptor.size.depthOrArrayLayers = 1;
+    textureDescriptor.format = DEPTH_FORMAT;
+    textureDescriptor.mipLevelCount = 1;
+    return device.createTexture(textureDescriptor);
+  }
+
+  /**
+   * Releases every pipeline built for a shader, so a destroyed shader leaves nothing behind.
+   *
+   * @param shader The shader that is going away.
+   */
+  void forget(@NotNull FlixelShader3d shader) {
+    for (int flags = 0; flags < 2; flags++) {
+      GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, flags == 1));
+      if (removed != null) {
+        removed.release();
+      }
+    }
+    builtShaders.removeValue(shader, true);
+  }
+
+  /** Releases every GPU object the renderer created. The renderer can be used again afterward; it starts over. */
+  void dispose() {
+    releaseDeviceObjects();
+    device = null;
+    queue = null;
+  }
+
+  private void createDeviceObjects(FlixelGpuGraphics gpu, GpuDevice current) {
+    releaseDeviceObjects();
+    device = current;
+    queue = gpu.getQueue();
+    generation++;
+    limits.reset();
+    if (current.getLimits(limits) != null && limits.minUniformBufferOffsetAlignment > 0) {
+      uniformAlignment = Math.max(limits.minUniformBufferOffsetAlignment, 16);
+    }
+
+    layoutDescriptor.reset();
+    layoutDescriptor.label = "flixel3d framework";
+    layoutDescriptor.entryCount = 5;
+    GpuBindGroupLayoutEntry[] e = layoutDescriptor.entries;
+    setUniformEntry(e[0], 0, FlixelWgsl3d.FRAME_SIZE, true);
+    setUniformEntry(e[1], 1, FlixelWgsl3d.OBJECT_SIZE, true);
+    setUniformEntry(e[2], 2, FlixelWgsl3d.MATERIAL_SIZE, false);
+    e[3].reset();
+    e[3].binding = 3;
+    e[3].visibility = GpuShaderStage.FRAGMENT;
+    e[3].texture.sampleType = GpuTextureSampleType.FLOAT;
+    e[3].texture.viewDimension = GpuTextureViewDimension.D2;
+    e[4].reset();
+    e[4].binding = 4;
+    e[4].visibility = GpuShaderStage.FRAGMENT;
+    e[4].sampler.type = GpuSamplerBindingType.FILTERING;
+    frameworkLayout = current.createBindGroupLayout(layoutDescriptor);
+
+    nearestSampler = createSampler(GpuFilterMode.NEAREST, "flixel3d nearest");
+    linearSampler = createSampler(GpuFilterMode.LINEAR, "flixel3d linear");
+    FlixelImage pixel = new FlixelImage(1, 1);
+    pixel.fill(0xFFFFFFFF);
+    white = gpu.createTexture(pixel);
+    ringBytes = INITIAL_RING_BYTES;
+    createRing();
+  }
+
+  private void releaseDeviceObjects() {
+    for (GpuRenderPipeline pipeline : pipelines.values()) {
+      pipeline.release();
+    }
+    pipelines.clear();
+    for (int i = 0, n = builtShaders.getSize(); i < n; i++) {
+      builtShaders.get(i).releaseGpu();
+    }
+    builtShaders.clear();
+    if (pass != null) {
+      pass.release();
+      pass = null;
+    }
+    if (ring != null) {
+      ring.release();
+      ring = null;
+    }
+    if (frameworkLayout != null) {
+      frameworkLayout.release();
+      frameworkLayout = null;
+    }
+    if (nearestSampler != null) {
+      nearestSampler.release();
+      nearestSampler = null;
+    }
+    if (linearSampler != null) {
+      linearSampler.release();
+      linearSampler = null;
+    }
+    if (white != null) {
+      white.destroy();
+      white = null;
+    }
+    lastPipeline = null;
+  }
+
+  private void growRing() {
+    if (ringBytes >= MAX_RING_BYTES) {
+      return;
+    }
+    ringBytes = Math.min(ringBytes * 2L, MAX_RING_BYTES);
+    // The commands that used the old ring were submitted with the last frame; the GPU frees it once they are done.
+    ring.release();
+    createRing();
+  }
+
+  private void createRing() {
+    bufferDescriptor.reset();
+    bufferDescriptor.label = "flixel3d uniforms";
+    bufferDescriptor.usage = GpuBufferUsage.UNIFORM | GpuBufferUsage.COPY_DST;
+    bufferDescriptor.size = ringBytes;
+    ring = device.createBuffer(bufferDescriptor);
+    allocator = new FlixelRingAllocator(ringBytes);
+  }
+
+  private void overflow() {
+    ringFull = true;
+    if (!ringWarned && ringBytes >= MAX_RING_BYTES) {
+      ringWarned = true;
+      Flixel.warn("A 3D frame needs more than {} bytes of uniforms; the objects past that were not drawn.",
+          MAX_RING_BYTES);
+    }
+  }
+
+  private GpuSampler createSampler(GpuFilterMode filter, String label) {
+    samplerDescriptor.reset();
+    samplerDescriptor.label = label;
+    samplerDescriptor.addressModeU = GpuAddressMode.REPEAT;
+    samplerDescriptor.addressModeV = GpuAddressMode.REPEAT;
+    samplerDescriptor.addressModeW = GpuAddressMode.REPEAT;
+    samplerDescriptor.magFilter = filter;
+    samplerDescriptor.minFilter = filter;
+    samplerDescriptor.mipmapFilter = GpuMipmapFilterMode.NEAREST;
+    return device.createSampler(samplerDescriptor);
+  }
+
+  /**
+   * Builds the shader module and layouts of a shader on the current device, once. The first pipeline is built inside
+   * a validation error scope, so a shader the GPU rejects is reported and stops drawing.
+   */
+  private boolean prepareShader(FlixelShader3d shader) {
+    if (shader.module != null && shader.generation == generation) {
+      return true;
+    }
+    shader.releaseGpu();
+    device.pushErrorScope(GpuErrorFilter.VALIDATION);
+    wgsl.code = FlixelWgsl3d.assemble(shader.getSource());
+    moduleDescriptor.reset();
+    moduleDescriptor.label = shader.getLabel();
+    moduleDescriptor.nextInChain = wgsl;
+    shader.module = device.createShaderModule(moduleDescriptor);
+    pipelineLayoutDescriptor.reset();
+    pipelineLayoutDescriptor.label = shader.getLabel();
+    pipelineLayoutDescriptor.bindGroupLayouts[0] = frameworkLayout;
+    pipelineLayoutDescriptor.bindGroupLayoutCount = 1;
+    if (shader.hasUniforms()) {
+      layoutDescriptor.reset();
+      layoutDescriptor.label = shader.getLabel() + " uniforms";
+      layoutDescriptor.entryCount = 1;
+      setUniformEntry(layoutDescriptor.entries[0], FlixelWgsl3d.SHADER_BINDING, shader.getLayout().getSize(), false);
+      shader.shaderGroupLayout = device.createBindGroupLayout(layoutDescriptor);
+      pipelineLayoutDescriptor.bindGroupLayouts[1] = shader.shaderGroupLayout;
+      pipelineLayoutDescriptor.bindGroupLayoutCount = 2;
+    }
+    shader.pipelineLayout = device.createPipelineLayout(pipelineLayoutDescriptor);
+    shader.generation = generation;
+    builtShaders.add(shader);
+    GpuRenderPipeline first = getPipeline(shader, false);
+    device.popErrorScope(GpuCallbackMode.ALLOW_SPONTANEOUS, (status, type, message) -> {
+      if (status == GpuPopErrorScopeStatus.SUCCESS && type != null && type != GpuErrorType.NO_ERROR) {
+        shader.fail("the GPU rejected it: " + message);
+      }
+    });
+    return first != null && shader.isValid();
+  }
+
+  @Nullable
+  private GpuRenderPipeline getPipeline(FlixelShader3d shader, boolean doubleSided) {
+    long key = pipelineKey(shader, doubleSided);
+    GpuRenderPipeline found = pipelines.get(key);
+    if (found != null) {
+      return found;
+    }
+    if (shader.module == null || shader.pipelineLayout == null) {
+      return null;
+    }
+    // The descriptor is filled once in the constructor and never reset, because resetting it would also wipe the
+    // shared vertex layout it points to. Only what differs between pipelines is set here.
+    pipelineDescriptor.label = shader.getLabel();
+    pipelineDescriptor.layout = shader.pipelineLayout;
+    pipelineDescriptor.vertex.module = shader.module;
+    pipelineDescriptor.vertex.entryPoint = shader.getVertexEntry();
+    pipelineDescriptor.primitive.cullMode = doubleSided ? GpuCullMode.NONE : GpuCullMode.BACK;
+    fragment.module = shader.module;
+    GpuRenderPipeline pipeline = device.createRenderPipeline(pipelineDescriptor);
+    if (pipeline != null) {
+      pipelines.put(key, pipeline);
+    }
+    return pipeline;
+  }
+
+  /**
+   * Builds the number a pipeline is cached under: the shader, the vertex layout, the color and depth formats and
+   * the culling mode, each in its own bits.
+   */
+  private static long pipelineKey(FlixelShader3d shader, boolean doubleSided) {
+    long key = shader.getId();
+    // There is one vertex layout today (id 0); its bits are kept free for the layouts of later mesh kinds.
+    key = (key << 8) | 0L;
+    key = (key << 8) | COLOR_FORMAT.ordinal();
+    key = (key << 8) | DEPTH_FORMAT.ordinal();
+    return (key << 1) | (doubleSided ? 1L : 0L);
+  }
+
+  /**
+   * Makes sure a material's buffers and bind groups exist on this device and match its texture, and uploads the
+   * values that changed.
+   */
+  private boolean prepareMaterial(FlixelMaterial material, FlixelShader3d shader) {
+    if (material.generation != generation) {
+      material.releaseGpu();
+      material.generation = generation;
+    }
+    if (material.materialBuffer == null) {
+      material.materialBuffer = createUniformBuffer(FlixelWgsl3d.MATERIAL_SIZE, "flixel3d material");
+    }
+    FlixelUniformBuffer uniforms = material.getUniforms();
+    if (uniforms != null && shader.shaderGroupLayout != null && material.uniformBuffer == null) {
+      material.uniformBuffer = createUniformBuffer(uniforms.getSize(), "flixel3d material uniforms");
+      groupDescriptor.reset();
+      groupDescriptor.label = "flixel3d material uniforms";
+      groupDescriptor.layout = shader.shaderGroupLayout;
+      groupDescriptor.entryCount = 1;
+      groupDescriptor.entries[0].binding = FlixelWgsl3d.SHADER_BINDING;
+      groupDescriptor.entries[0].buffer = material.uniformBuffer;
+      groupDescriptor.entries[0].offset = 0L;
+      groupDescriptor.entries[0].size = uniforms.getSize();
+      material.shaderGroup = device.createBindGroup(groupDescriptor);
+      material.colorUploaded = false;
+      uploadUniforms(material, uniforms, true);
+    } else if (uniforms != null && material.uniformBuffer != null) {
+      uploadUniforms(material, uniforms, false);
+    }
+    if (material.materialBuffer == null) {
+      return false;
+    }
+    uploadColor(material);
+
+    FlixelTexture texture = material.getTexture();
+    FlixelGpuTexture gpuTexture = texture instanceof FlixelGpuTexture t && !t.isDestroyed() ? t
+        : (FlixelGpuTexture) white;
+    GpuTextureView view = gpuTexture.getView();
+    GpuSampler sampler = gpuTexture != white && gpuTexture.isSmooth() ? linearSampler : nearestSampler;
+    if (material.frameworkGroup == null || material.boundView != view || material.boundSampler != sampler
+        || material.boundRing != ring) {
+      if (material.frameworkGroup != null) {
+        material.frameworkGroup.release();
+      }
+      groupDescriptor.reset();
+      groupDescriptor.label = "flixel3d material";
+      groupDescriptor.layout = frameworkLayout;
+      groupDescriptor.entryCount = 5;
+      groupDescriptor.entries[0].binding = 0;
+      groupDescriptor.entries[0].buffer = ring;
+      groupDescriptor.entries[0].offset = 0L;
+      groupDescriptor.entries[0].size = FlixelWgsl3d.FRAME_SIZE;
+      groupDescriptor.entries[1].binding = 1;
+      groupDescriptor.entries[1].buffer = ring;
+      groupDescriptor.entries[1].offset = 0L;
+      groupDescriptor.entries[1].size = FlixelWgsl3d.OBJECT_SIZE;
+      groupDescriptor.entries[2].binding = 2;
+      groupDescriptor.entries[2].buffer = material.materialBuffer;
+      groupDescriptor.entries[2].offset = 0L;
+      groupDescriptor.entries[2].size = FlixelWgsl3d.MATERIAL_SIZE;
+      groupDescriptor.entries[3].binding = 3;
+      groupDescriptor.entries[3].textureView = view;
+      groupDescriptor.entries[4].binding = 4;
+      groupDescriptor.entries[4].sampler = sampler;
+      material.frameworkGroup = device.createBindGroup(groupDescriptor);
+      material.boundView = view;
+      material.boundSampler = sampler;
+      material.boundRing = ring;
+    }
+    return material.frameworkGroup != null;
+  }
+
+  private void uploadColor(FlixelMaterial material) {
+    FlixelColor color = material.getColor();
+    float[] last = material.uploadedColor;
+    float r = color.getRed();
+    float g = color.getGreen();
+    float b = color.getBlue();
+    float a = color.getAlpha();
+    if (material.colorUploaded && last[0] == r && last[1] == g && last[2] == b && last[3] == a) {
+      return;
+    }
+    last[0] = r;
+    last[1] = g;
+    last[2] = b;
+    last[3] = a;
+    colorData[0] = r;
+    colorData[1] = g;
+    colorData[2] = b;
+    colorData[3] = a;
+    queue.writeBuffer(material.materialBuffer, 0L, colorData, 0, 4);
+    material.colorUploaded = true;
+  }
+
+  private void uploadUniforms(FlixelMaterial material, FlixelUniformBuffer uniforms, boolean force) {
+    if (force || uniforms.isDirty()) {
+      queue.writeBuffer(material.uniformBuffer, 0L, uniforms.getData(), 0, uniforms.getSize());
+      uniforms.clearDirty();
+    }
+  }
+
+  @Nullable
+  private GpuBuffer createUniformBuffer(int size, String label) {
+    bufferDescriptor.reset();
+    bufferDescriptor.label = label;
+    bufferDescriptor.usage = GpuBufferUsage.UNIFORM | GpuBufferUsage.COPY_DST;
+    // Uniform bindings are read in 16 byte steps, so the buffer is rounded up to a whole step.
+    bufferDescriptor.size = (size + 15L) & ~15L;
+    return device.createBuffer(bufferDescriptor);
+  }
+
+  private void writeFrame(FlixelScene3d target, FlixelCamera3d camera) {
+    putMatrix(frameData, 0, camera.getCombined());
+    putMatrix(frameData, 16, camera.getView());
+    putMatrix(frameData, 32, camera.getProjection());
+    float[] w = camera.getWorldMatrix().val;
+    frameData[48] = Float.floatToRawIntBits(w[FlixelMatrix.M03]);
+    frameData[49] = Float.floatToRawIntBits(w[FlixelMatrix.M13]);
+    frameData[50] = Float.floatToRawIntBits(w[FlixelMatrix.M23]);
+    FlixelColor ambient = target.getAmbientColor();
+    frameData[52] = Float.floatToRawIntBits(ambient.getRed());
+    frameData[53] = Float.floatToRawIntBits(ambient.getGreen());
+    frameData[54] = Float.floatToRawIntBits(ambient.getBlue());
+    frameData[55] = Float.floatToRawIntBits(ambient.getAlpha());
+    FlixelArray<FlixelLight> lights = target.getLights();
+    int count = 0;
+    for (int i = 0, n = lights.getSize(); i < n && count < FlixelWgsl3d.MAX_LIGHTS; i++) {
+      FlixelLight light = lights.get(i);
+      if (light == null || !light.isEnabled()) {
+        continue;
+      }
+      int at = LIGHTS_START + count * LIGHT_INTS;
+      FlixelColor color = light.getColor();
+      frameData[at] = Float.floatToRawIntBits(light.getDirectionX());
+      frameData[at + 1] = Float.floatToRawIntBits(light.getDirectionY());
+      frameData[at + 2] = Float.floatToRawIntBits(light.getDirectionZ());
+      frameData[at + 3] = kindOf(light.getType());
+      frameData[at + 4] = Float.floatToRawIntBits(color.getRed());
+      frameData[at + 5] = Float.floatToRawIntBits(color.getGreen());
+      frameData[at + 6] = Float.floatToRawIntBits(color.getBlue());
+      frameData[at + 7] = Float.floatToRawIntBits(light.getIntensity());
+      for (int k = 8; k < LIGHT_INTS; k++) {
+        frameData[at + k] = 0;
+      }
+      count++;
+    }
+    frameData[51] = count;
+  }
+
+  private static int kindOf(FlixelLight.Type type) {
+    return switch (type) {
+      case DIRECTIONAL -> LIGHT_DIRECTIONAL;
+    };
+  }
+
+  private void writeObject(FlixelMatrix world) {
+    putMatrix(objectData, 0, world);
+    // The normal matrix is the inverse transpose of the model matrix, so normals stay at right angles to surfaces
+    // that were stretched. Each of its three columns takes four slots in a uniform.
+    float[] m = FlixelMatrix3d.invert(world, inverse) ? inverse.val : world.val;
+    boolean inverted = m == inverse.val;
+    for (int column = 0; column < 3; column++) {
+      for (int row = 0; row < 3; row++) {
+        float value = inverted ? m[row * 4 + column] : m[column * 4 + row];
+        objectData[16 + column * 4 + row] = Float.floatToRawIntBits(value);
+      }
+      objectData[16 + column * 4 + 3] = 0;
+    }
+  }
+
+  private static void putMatrix(int[] out, int at, FlixelMatrix matrix) {
+    float[] m = matrix.val;
+    for (int i = 0; i < 16; i++) {
+      out[at + i] = Float.floatToRawIntBits(m[i]);
+    }
+  }
+
+  private static void setAttribute(GpuVertexAttribute attribute, GpuVertexFormat format, long offset, int location) {
+    attribute.format = format;
+    attribute.offset = offset;
+    attribute.shaderLocation = location;
+  }
+
+  private static void setUniformEntry(GpuBindGroupLayoutEntry entry, int binding, int size, boolean dynamic) {
+    entry.reset();
+    entry.binding = binding;
+    entry.visibility = GpuShaderStage.VERTEX | GpuShaderStage.FRAGMENT;
+    entry.buffer.type = GpuBufferBindingType.UNIFORM;
+    entry.buffer.hasDynamicOffset = dynamic;
+    entry.buffer.minBindingSize = size;
+  }
+
+  /**
+   * Returns the number of pipelines built so far.
+   *
+   * @return The size of the pipeline cache.
+   */
+  public int getPipelineCount() {
+    return pipelines.getSize();
+  }
+
+  /**
+   * Returns the scene being drawn right now.
+   *
+   * @return The scene whose children are drawing, or {@code null} outside of a scene.
+   */
+  public @Nullable FlixelScene3d getScene() {
+    return scene;
+  }
+
+  /**
+   * Returns how many meshes were asked to draw in the scene being drawn (or the last one).
+   *
+   * @return The number of {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix)} calls.
+   */
+  public int getDrawCount() {
+    return drawCount;
+  }
+
+  /**
+   * Returns how many meshes reached the GPU this frame, over every scene.
+   *
+   * @return The number of draw commands recorded since the frame began.
+   */
+  public int getFrameDraws() {
+    return frameDraws;
+  }
+
+  int getGeneration() {
+    return generation;
+  }
+
+  long getRingBytes() {
+    return ringBytes;
+  }
+
+  @Nullable
+  GpuBuffer getRing() {
+    return ring;
+  }
+}

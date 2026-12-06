@@ -24,23 +24,48 @@
 package org.flixelgdx.g3d;
 
 import org.flixelgdx.functional.IFlixelBasic;
+import org.flixelgdx.graphics.FlixelBatch;
+import org.jetbrains.annotations.NotNull;
 
 /**
  * The contract every 3D object implements: the full {@link IFlixelBasic} lifecycle (update, draw, kill, revive,
- * visibility and destroy), marked as belonging to 3D space.
+ * visibility and destroy), marked as belonging to 3D space, plus {@link #draw3d(FlixelRenderer3d)}, the 3D draw call.
  *
  * <p>3D objects only live inside a 3D scene, which only accepts this type. That is what this interface is for:
  * it lets the scene, and {@link FlixelGroup3d}, reject 2D objects at compile time, the same way a 2D state accepts
  * any {@link IFlixelBasic}.
  *
- * <p>Extend {@link FlixelBasic3d} (or {@link FlixelObject3d} for something with a position) when you want the
- * default implementation. Implement this interface yourself only when you need a custom base class.
- *
- * <p>The interface adds no methods yet. The 3D draw call is part of the renderer, which comes with the 3D scene,
- * and it will be added here then.
+ * <p>Extend {@link FlixelBasic3d} (or {@link FlixelObject3d} for something with a position, or {@link FlixelModel}
+ * for something drawn from a mesh) when you want the default implementation. Implement this interface yourself only
+ * when you need a custom base class.
  *
  * @see FlixelBasic3d
  * @see FlixelObject3d
  */
 public interface IFlixelBasic3d extends IFlixelBasic {
+
+  /**
+   * Draws this object into the 3D scene it belongs to.
+   *
+   * <p>It is the 3D twin of {@link IFlixelBasic#draw(FlixelBatch)}: once per frame, the scene calls it on every child
+   * that exists and is visible, and a group passes it on to its own members. Instead of a 2D batch it receives the
+   * scene's {@link FlixelRenderer3d}, which draws meshes with a material at a place in the world. The scene renders
+   * once per frame, no matter how many 2D cameras show it.
+   *
+   * <p>Most objects never override this, because {@link FlixelModel} already draws its mesh. Override it to draw
+   * something else, for example several meshes that move together:
+   *
+   * <pre>{@code
+   * @Override
+   * public void draw3d(FlixelRenderer3d renderer) {
+   *   renderer.drawMesh(bodyMesh, paint, getWorldMatrix());
+   *   renderer.drawMesh(wheelMesh, rubber, wheelMatrix); // A matrix kept in a field and updated in update().
+   * }
+   * }</pre>
+   *
+   * <p>Like {@code draw(batch)}, this runs every frame, so it must not create objects.
+   *
+   * @param renderer The scene's renderer, valid only during this call.
+   */
+  void draw3d(@NotNull FlixelRenderer3d renderer);
 }

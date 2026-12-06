@@ -32,7 +32,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * A group of 3D objects that updates its members and is itself a 3D object, mirroring the framework's
+ * A group of 3D objects that updates and draws its members and is itself a 3D object, mirroring the framework's
  * {@link FlixelBasicGroup}.
  *
  * <p>Use a group to keep related 3D objects together, like a box of chess pieces: you can add, remove, recycle and
@@ -119,6 +119,30 @@ public class FlixelGroup3d<T extends IFlixelBasic3d> extends FlixelBasic3d imple
         T member = items[i];
         if (member != null && member.isExists() && member.isActive()) {
           member.update(elapsed);
+        }
+      }
+    } finally {
+      members.end();
+    }
+  }
+
+  /**
+   * Draws every member that exists and is visible into the 3D scene, in the order they were added.
+   *
+   * @param renderer The scene's renderer, valid only during this call.
+   */
+  @Override
+  public void draw3d(@NotNull FlixelRenderer3d renderer) {
+    FlixelArray<T> members = memberList.getMembers();
+    if (members == null) {
+      return;
+    }
+    try {
+      T[] items = members.begin();
+      for (int i = 0, n = members.getSize(); i < n; i++) {
+        T member = items[i];
+        if (member != null && member.isExists() && member.isVisible()) {
+          member.draw3d(renderer);
         }
       }
     } finally {

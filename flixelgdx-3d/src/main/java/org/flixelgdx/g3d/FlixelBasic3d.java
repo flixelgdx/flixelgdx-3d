@@ -94,6 +94,15 @@ public abstract class FlixelBasic3d implements IFlixelBasic3d {
   }
 
   /**
+   * Draws this object into its 3D scene. A plain {@code FlixelBasic3d} has nothing to draw, so this does nothing;
+   * subclasses such as {@link FlixelModel} override it.
+   *
+   * @param renderer The scene's renderer, valid only during this call.
+   */
+  @Override
+  public void draw3d(@NotNull FlixelRenderer3d renderer) {}
+
+  /**
    * Cleans up this object for good. A destroyed object should not be used anymore; use {@link #kill()} to disable
    * it for a while instead.
    */
