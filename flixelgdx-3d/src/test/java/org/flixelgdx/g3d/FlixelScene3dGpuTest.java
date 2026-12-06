@@ -707,6 +707,39 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void theRetroPresetDrawsAndNearestFilteringKeepsABindGroupPerFilter() {
+    FlixelImage image = new FlixelImage(4, 4);
+    image.fill(0xFFFFFFFF);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelMesh box = FlixelMesh.box(1f);
+    FlixelMaterial smooth = FlixelMaterial.toon(FlixelColor.WHITE).setTexture(texture)
+        .setFilter(FlixelMaterial.TextureFilter.LINEAR).setOutline(FlixelColor.BLACK, 0.05f);
+    scene.add(new FlixelModel(box, smooth));
+    FlixelScene3d plain = new FlixelScene3d(0f, 0f, 64f, 48f);
+    plain.add(new FlixelModel(box, smooth));
+    try {
+      scene.setRetro(true);
+      assertFrameIsValid();
+      assertEquals(320, scene.getTargetWidth(), "a 4:3 scene gets 320 x 240 pixels");
+      assertEquals(FlixelScene3d.RETRO_HEIGHT, scene.getTargetHeight());
+      assertNotNull(smooth.frameworkGroups[0], "the retro scene samples with nearest filtering");
+      assertNotNull(smooth.frameworkGroups[1], "the plain scene keeps its linear filtering");
+      Object nearest = smooth.frameworkGroups[0];
+      Object linear = smooth.frameworkGroups[1];
+      assertFrameIsValid();
+      assertSame(nearest, smooth.frameworkGroups[0], "nothing is rebuilt the next frame");
+      assertSame(linear, smooth.frameworkGroups[1]);
+      scene.setRetro(false);
+      assertFrameIsValid();
+      assertSame(linear, smooth.frameworkGroups[1]);
+    } finally {
+      plain.destroy();
+      texture.destroy();
+      box.destroy();
+    }
+  }
+
+  @Test
   void changingAMaterialsAlphaModeChangesItsPipeline() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     // A shader of its own, so pipelines that other tests built for the built-in ones do not count.

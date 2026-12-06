@@ -132,15 +132,14 @@ public class FlixelMaterial {
   @Nullable
   GpuBuffer uniformBuffer;
   @Nullable
-  GpuBindGroup frameworkGroup;
-  @Nullable
   GpuBindGroup shaderGroup;
-  @Nullable
-  GpuTextureView boundView;
-  @Nullable
-  GpuSampler boundSampler;
-  @Nullable
-  GpuBuffer boundRing;
+  // The framework bind groups, one per sampler filter (nearest, then linear), so a material drawn in a scene that
+  // forces nearest filtering and in one that does not keeps both instead of rebuilding one every draw. Each slot
+  // remembers the texture view, sampler and ring it was built with.
+  final GpuBindGroup[] frameworkGroups = new GpuBindGroup[2];
+  final GpuTextureView[] boundViews = new GpuTextureView[2];
+  final GpuSampler[] boundSamplers = new GpuSampler[2];
+  final GpuBuffer[] boundRings = new GpuBuffer[2];
   int generation;
   final float[] uploadedValues = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
 
@@ -586,9 +585,14 @@ public class FlixelMaterial {
   }
 
   void releaseGpu() {
-    if (frameworkGroup != null) {
-      frameworkGroup.release();
-      frameworkGroup = null;
+    for (int i = 0; i < frameworkGroups.length; i++) {
+      if (frameworkGroups[i] != null) {
+        frameworkGroups[i].release();
+        frameworkGroups[i] = null;
+      }
+      boundViews[i] = null;
+      boundSamplers[i] = null;
+      boundRings[i] = null;
     }
     if (shaderGroup != null) {
       shaderGroup.release();
@@ -602,9 +606,6 @@ public class FlixelMaterial {
       uniformBuffer.release();
       uniformBuffer = null;
     }
-    boundView = null;
-    boundSampler = null;
-    boundRing = null;
     colorUploaded = false;
     generation = 0;
   }

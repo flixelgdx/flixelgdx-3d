@@ -132,6 +132,23 @@ import java.util.function.Predicate;
  * {@link #getFogColor()}. The built-in lit and unlit shaders (and sprites) apply it, and custom shaders get it with
  * {@code flixel3d_apply_fog(...)} (see {@link FlixelWgsl3d}).
  *
+ * <h2>The retro look</h2>
+ *
+ * <p>{@link #setRetro(boolean)} makes the scene look like an early 3D console in one call: a low resolution with big
+ * sharp pixels, vertices that snap to those pixels, textures that swim without perspective correction, 15-bit color
+ * with ordered dithering, and unsmoothed textures. Every part is its own setting
+ * ({@link #setResolution(int, int)}, {@link #setVertexSnapping(boolean)}, {@link #setAffineMapping(boolean)},
+ * {@link #setColorDepth(int)}, {@link #setDithering(boolean)} and {@link #setNearestFiltering(boolean)}), so the
+ * preset is a starting point to adjust:
+ *
+ * <pre>{@code
+ * scene.setRetro(true).setAffineMapping(false); // The look, without the wobbly textures.
+ * }</pre>
+ *
+ * <p>These are scene settings rather than material settings because they imitate the machine that draws the whole
+ * picture, so every surface, sprite and outline in the scene follows them together. They travel in the frame uniform
+ * and cost nothing when off. Custom shaders follow them through the preamble's helpers (see {@link FlixelWgsl3d}).
+ *
  * <p>{@link #destroy()} destroys the 3D children and the camera, and frees the targets. Meshes and materials are
  * not destroyed, because they may be shared (see {@link FlixelModel#destroy()}).
  */
@@ -139,6 +156,12 @@ public class FlixelScene3d extends FlixelObject {
 
   /** The bits per color channel of a scene that does not lower its colors: every step of the color target. */
   public static final int FULL_COLOR_DEPTH = 8;
+
+  /** The height in pixels of the fixed resolution {@link #setRetro(boolean)} picks, like most early 3D consoles. */
+  public static final int RETRO_HEIGHT = 240;
+
+  /** The bits per color channel {@link #setRetro(int, int)} picks: 15-bit color, like early 3D consoles. */
+  public static final int RETRO_COLOR_DEPTH = 5;
 
   private long registeredFrame;
   private long lastDrawnFrame = -1L;
@@ -180,6 +203,7 @@ public class FlixelScene3d extends FlixelObject {
   private boolean vertexSnapping;
   private boolean affineMapping;
   private boolean dithering;
+  private boolean nearestFiltering;
   private boolean registered;
   private boolean frustumCulling = true;
 
@@ -629,6 +653,59 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
+   * Turns the whole early 3D console look on or off in one call, with a fixed height of {@value #RETRO_HEIGHT}
+   * pixels.
+   *
+   * <p>On, it is {@link #setRetro(int, int)} with a width that keeps the scene's shape: {@value #RETRO_HEIGHT} times
+   * the scene's width divided by its height, rounded (320 for a 4:3 scene, 427 for 16:9). Off, it turns every one of
+   * those settings back to its default, including a fixed resolution set before.
+   *
+   * <pre>{@code
+   * scene.setRetro(true);           // Everything at once...
+   * scene.setDithering(false);      // ...then fine-tune any single effect.
+   * }</pre>
+   *
+   * @param retro {@code true} to turn the look on, {@code false} to turn every part of it off.
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d setRetro(boolean retro) {
+    if (!retro) {
+      return clearResolution().setVertexSnapping(false).setAffineMapping(false).setDithering(false)
+          .setColorDepth(FULL_COLOR_DEPTH).setNearestFiltering(false);
+    }
+    float h = getHeight();
+    int width = h > 0f ? Math.max(1, Math.round(RETRO_HEIGHT * getWidth() / h)) : RETRO_HEIGHT * 4 / 3;
+    return setRetro(width, RETRO_HEIGHT);
+  }
+
+  /**
+   * Turns the whole early 3D console look on in one call, at a given resolution.
+   *
+   * <p>Think of it as plugging the scene into an old console and an old TV at once. It sets:
+   *
+   * <ul>
+   *   <li>a fixed low resolution, scaled up with sharp pixels ({@link #setResolution(int, int)});</li>
+   *   <li>vertices snapped to those pixels ({@link #setVertexSnapping(boolean)});</li>
+   *   <li>textures mapped without perspective correction ({@link #setAffineMapping(boolean)});</li>
+   *   <li>{@value #RETRO_COLOR_DEPTH} bits per color channel ({@link #setColorDepth(int)}), dithered
+   *       ({@link #setDithering(boolean)});</li>
+   *   <li>sharp, nearest-neighbor texture filtering for every material ({@link #setNearestFiltering(boolean)}).</li>
+   * </ul>
+   *
+   * <p>Each setting can still be changed on its own afterward. {@link #setRetro(boolean)} with {@code false} turns all
+   * of them off again.
+   *
+   * @param width The width of the fixed resolution, in pixels.
+   * @param height The height of the fixed resolution, in pixels.
+   * @return This scene, for chaining.
+   * @throws IllegalArgumentException If a size is below 1.
+   */
+  public @NotNull FlixelScene3d setRetro(int width, int height) {
+    return setResolution(width, height).setVertexSnapping(true).setAffineMapping(true).setDithering(true)
+        .setColorDepth(RETRO_COLOR_DEPTH).setNearestFiltering(true);
+  }
+
+  /**
    * Returns the retro effect bits the shaders read from the frame uniform.
    *
    * @return {@link FlixelWgsl3d#RETRO_SNAP}, {@link FlixelWgsl3d#RETRO_AFFINE} and {@link FlixelWgsl3d#RETRO_DITHER},
@@ -665,6 +742,7 @@ public class FlixelScene3d extends FlixelObject {
    *     default).
    * @return This scene, for chaining.
    * @throws IllegalArgumentException If {@code bits} is below 1 or above {@value #FULL_COLOR_DEPTH}.
+   * @see #setRetro(boolean)
    */
   public @NotNull FlixelScene3d setColorDepth(int bits) {
     if (bits < 1 || bits > FULL_COLOR_DEPTH) {
@@ -943,6 +1021,7 @@ public class FlixelScene3d extends FlixelObject {
    *
    * @param vertexSnapping {@code true} to snap vertices.
    * @return This scene, for chaining.
+   * @see #setRetro(boolean)
    */
   public @NotNull FlixelScene3d setVertexSnapping(boolean vertexSnapping) {
     this.vertexSnapping = vertexSnapping;
@@ -959,6 +1038,7 @@ public class FlixelScene3d extends FlixelObject {
    *
    * @param affineMapping {@code true} to map textures without perspective correction.
    * @return This scene, for chaining.
+   * @see #setRetro(boolean)
    */
   public @NotNull FlixelScene3d setAffineMapping(boolean affineMapping) {
     this.affineMapping = affineMapping;
@@ -976,6 +1056,7 @@ public class FlixelScene3d extends FlixelObject {
    *
    * @param dithering {@code true} to dither.
    * @return This scene, for chaining.
+   * @see #setRetro(boolean)
    */
   public @NotNull FlixelScene3d setDithering(boolean dithering) {
     this.dithering = dithering;
@@ -989,6 +1070,26 @@ public class FlixelScene3d extends FlixelObject {
    */
   public int getColorDepth() {
     return colorDepth;
+  }
+
+  /**
+   * Chooses whether every material is sampled with sharp, nearest-neighbor filtering in this scene, whatever its own
+   * filter.
+   *
+   * <p>Early 3D consoles did not smooth their textures, so each pixel of a texture shows as a crisp square. This changes nothing
+   * in the materials, which may be shared with other scenes: a material drawn in a scene with and one without it
+   * keeps one bind group for each.
+   *
+   * @param nearestFiltering {@code true} to sample every texture with nearest filtering.
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d setNearestFiltering(boolean nearestFiltering) {
+    this.nearestFiltering = nearestFiltering;
+    return this;
+  }
+
+  public boolean isNearestFiltering() {
+    return nearestFiltering;
   }
 
   public boolean isDithering() {

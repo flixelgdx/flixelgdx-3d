@@ -417,7 +417,8 @@ public final class FlixelRenderer3d {
     }
     int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
     GpuRenderPipeline pipeline = getPipeline(shader, cull, mirrored, material.getAlphaMode());
-    if (pipeline == null || !prepareMaterial(material, shader)) {
+    GpuBindGroup group = pipeline != null ? prepareMaterial(material, shader) : null;
+    if (group == null) {
       return false;
     }
     writeObject(world, extras, extrasAt, 0f, 0f);
@@ -433,7 +434,7 @@ public final class FlixelRenderer3d {
     }
     dynamicOffsets[0] = (int) frameOffset;
     dynamicOffsets[1] = (int) objectOffset;
-    lastGroup = material.frameworkGroup;
+    lastGroup = group;
     pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 2);
     if (material.shaderGroup != null) {
       pass.setBindGroup(FlixelWgsl3d.SHADER_GROUP, material.shaderGroup);
@@ -994,7 +995,8 @@ public final class FlixelRenderer3d {
    * Makes sure a material's buffers and bind groups exist on this device and match its texture, and uploads the
    * values that changed.
    */
-  private boolean prepareMaterial(FlixelMaterial material, FlixelShader3d shader) {
+  @Nullable
+  private GpuBindGroup prepareMaterial(FlixelMaterial material, FlixelShader3d shader) {
     if (material.generation != generation) {
       material.releaseGpu();
       material.generation = generation;
@@ -1020,7 +1022,7 @@ public final class FlixelRenderer3d {
       uploadUniforms(material, uniforms, false);
     }
     if (material.materialBuffer == null) {
-      return false;
+      return null;
     }
     uploadColor(material);
 
@@ -1029,13 +1031,16 @@ public final class FlixelRenderer3d {
         : (FlixelGpuTexture) white;
     GpuTextureView view = gpuTexture.getView();
     FlixelMaterial.TextureFilter filter = material.getFilter();
-    boolean linear = filter == FlixelMaterial.TextureFilter.LINEAR
-        || filter == FlixelMaterial.TextureFilter.DEFAULT && gpuTexture != white && gpuTexture.isSmooth();
+    boolean linear = (filter == FlixelMaterial.TextureFilter.LINEAR
+        || filter == FlixelMaterial.TextureFilter.DEFAULT && gpuTexture != white && gpuTexture.isSmooth())
+        && (scene == null || !scene.isNearestFiltering());
     GpuSampler sampler = getSampler(linear, material.getWrapU(), material.getWrapV());
-    if (material.frameworkGroup == null || material.boundView != view || material.boundSampler != sampler
-        || material.boundRing != ring) {
-      if (material.frameworkGroup != null) {
-        material.frameworkGroup.release();
+    int slot = linear ? 1 : 0;
+    GpuBindGroup group = material.frameworkGroups[slot];
+    if (group == null || material.boundViews[slot] != view || material.boundSamplers[slot] != sampler
+        || material.boundRings[slot] != ring) {
+      if (group != null) {
+        group.release();
       }
       groupDescriptor.reset();
       groupDescriptor.label = "flixel3d material";
@@ -1057,12 +1062,13 @@ public final class FlixelRenderer3d {
       groupDescriptor.entries[3].textureView = view;
       groupDescriptor.entries[4].binding = 4;
       groupDescriptor.entries[4].sampler = sampler;
-      material.frameworkGroup = device.createBindGroup(groupDescriptor);
-      material.boundView = view;
-      material.boundSampler = sampler;
-      material.boundRing = ring;
+      group = device.createBindGroup(groupDescriptor);
+      material.frameworkGroups[slot] = group;
+      material.boundViews[slot] = view;
+      material.boundSamplers[slot] = sampler;
+      material.boundRings[slot] = ring;
     }
-    return material.frameworkGroup != null;
+    return group;
   }
 
   // Writes the material uniform (base color, alpha cutoff, toon bands and rim light) when any of it changed.

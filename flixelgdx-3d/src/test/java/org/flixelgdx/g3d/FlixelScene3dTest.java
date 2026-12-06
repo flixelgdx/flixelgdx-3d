@@ -290,4 +290,51 @@ class FlixelScene3dTest {
     assertEquals(8, scene.getColorDepth());
     scene.destroy();
   }
+
+  @Test
+  void theRetroPresetSetsEveryOptionAndEachCanBeTurnedBackOff() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    assertFalse(scene.isNearestFiltering());
+    assertSame(scene, scene.setRetro(true));
+    assertTrue(scene.hasFixedResolution());
+    assertEquals(480, scene.getResolutionWidth(), "the width keeps the scene's 2:1 shape");
+    assertEquals(FlixelScene3d.RETRO_HEIGHT, scene.getResolutionHeight());
+    assertTrue(scene.isVertexSnapping());
+    assertTrue(scene.isAffineMapping());
+    assertTrue(scene.isDithering());
+    assertTrue(scene.isNearestFiltering());
+    assertEquals(FlixelScene3d.RETRO_COLOR_DEPTH, scene.getColorDepth());
+    assertEquals(FlixelWgsl3d.RETRO_SNAP | FlixelWgsl3d.RETRO_AFFINE | FlixelWgsl3d.RETRO_DITHER,
+        scene.getRetroFlags());
+
+    scene.setVertexSnapping(false);
+    assertFalse(scene.isVertexSnapping());
+    assertTrue(scene.isAffineMapping(), "turning one effect off leaves the others alone");
+    scene.setAffineMapping(false).setDithering(false).setNearestFiltering(false).setColorDepth(8).clearResolution();
+    assertEquals(0, scene.getRetroFlags());
+    assertFalse(scene.isNearestFiltering());
+    assertFalse(scene.hasFixedResolution());
+
+    scene.setRetro(160, 120).setRetro(false);
+    assertFalse(scene.hasFixedResolution());
+    assertFalse(scene.isVertexSnapping());
+    assertFalse(scene.isAffineMapping());
+    assertFalse(scene.isDithering());
+    assertFalse(scene.isNearestFiltering());
+    assertEquals(FlixelScene3d.FULL_COLOR_DEPTH, scene.getColorDepth());
+    scene.destroy();
+  }
+
+  @Test
+  void theRetroPresetTakesAnExactResolutionAndFallsBackToFourByThree() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 0f);
+    scene.setRetro(true);
+    assertEquals(320, scene.getResolutionWidth());
+    assertEquals(240, scene.getResolutionHeight());
+    scene.setRetro(256, 224);
+    assertEquals(256, scene.getResolutionWidth());
+    assertEquals(224, scene.getResolutionHeight());
+    assertThrows(IllegalArgumentException.class, () -> scene.setRetro(0, 240));
+    scene.destroy();
+  }
 }
