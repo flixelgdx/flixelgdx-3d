@@ -24,14 +24,22 @@
 package org.flixelgdx.g3d.physics;
 
 import org.flixelgdx.Flixel;
+import org.flixelgdx.collections.FlixelArray;
 import org.flixelgdx.g3d.FlixelGroup3d;
+import org.flixelgdx.g3d.FlixelModel;
 import org.flixelgdx.g3d.FlixelObject3d;
 import org.flixelgdx.g3d.FlixelScene3d;
 import org.flixelgdx.g3d.IFlixelBasic3d;
+import org.flixelgdx.g3d.math.FlixelBox3;
+import org.flixelgdx.g3d.math.FlixelRay;
+import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.group.FlixelBasicGroupable;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 /**
  * The arcade physics checks of FlixelGDX 3D: overlap and collide, the 3D twins of {@link Flixel#overlap} and
@@ -72,10 +80,16 @@ import java.util.function.BiPredicate;
  *
  * <p>There is no world gravity, like in 2D: give falling objects an acceleration, such as
  * {@code setAcceleration(0f, -9.81f, 0f)}.
+ *
+ * <p>{@link #raycast(IFlixelBasic3d, FlixelRay, float, Predicate, boolean, FlixelRaycastHit)} finds the nearest
+ * object a ray hits in an object or group. {@link FlixelScene3d} uses it for its own raycasts, including picking
+ * with the mouse.
  */
 public final class FlixelPhysics3d {
 
   private static final BiPredicate<FlixelObject3d, FlixelObject3d> SEPARATE = FlixelObject3d::separate;
+  private static final FlixelBox3 SCRATCH_BOX = new FlixelBox3();
+  private static final FlixelVector3 SCRATCH_NORMAL = new FlixelVector3();
 
   private FlixelPhysics3d() {}
 
@@ -166,5 +180,72 @@ public final class FlixelPhysics3d {
       return false;
     }
     return FlixelCollisionGrid3d.check(objectOrGroup1, objectOrGroup2, notifyCallback, processCallback, SEPARATE);
+  }
+
+  /**
+   * Finds the nearest object in an object or group that a ray hits, and fills {@code hit} with it.
+   *
+   * <p>Objects are tested against their hitboxes. Objects (and groups) that do not exist or are not active are
+   * skipped, as are objects with an empty hitbox and objects the filter turns down. With {@code precise} set, a
+   * {@link FlixelModel} whose hitbox the ray hits is then tested against the triangles it draws (see
+   * {@link FlixelModel#raycastTriangles(FlixelRay, float, FlixelRaycastHit)}), and only counts when one of them is
+   * hit; other objects still count by their hitbox. The hitbox is checked first either way, so a model's hitbox
+   * should cover its mesh for precise hits to be found (see {@link FlixelModel#updateHitbox()}).
+   *
+   * <p>Nothing is allocated. Do not reuse {@code hit} inside the filter: it is being filled.
+   *
+   * @param objectOrGroup The object or group to test, or {@code null}.
+   * @param ray The ray, in world space.
+   * @param maxDistance The farthest distance along the ray that counts, in meters.
+   * @param filter Returns whether an object may be hit, or {@code null} to let every object be hit. It is asked
+   *     before the object is tested, so it is also a cheap way to skip objects.
+   * @param precise {@code true} to test models against their triangles after their hitbox.
+   * @param hit Receives the nearest hit. It is cleared first, so after a miss {@link FlixelRaycastHit#getObject()}
+   *     is {@code null}.
+   * @return {@code true} if something was hit within {@code maxDistance}.
+   */
+  public static boolean raycast(@Nullable IFlixelBasic3d objectOrGroup, @NotNull FlixelRay ray, float maxDistance,
+      @Nullable Predicate<FlixelObject3d> filter, boolean precise, @NotNull FlixelRaycastHit hit) {
+    hit.reset();
+    if (objectOrGroup == null || !(maxDistance >= 0f)) {
+      return false;
+    }
+    raycastInto(objectOrGroup, ray, maxDistance, filter, precise, hit);
+    return hit.hasHit();
+  }
+
+  // Walks an object or group with indexed loops and keeps the nearest hit in hit.
+  private static void raycastInto(IFlixelBasic3d basic, FlixelRay ray, float maxDistance,
+      Predicate<FlixelObject3d> filter, boolean precise, FlixelRaycastHit hit) {
+    if (basic instanceof FlixelBasicGroupable<?> group) {
+      FlixelArray<?> members = group.getMembers();
+      if (members == null) {
+        return;
+      }
+      Object[] items = members.getItems();
+      for (int i = 0, n = members.getSize(); i < n; i++) {
+        if (items[i] instanceof IFlixelBasic3d member && member.isExists() && member.isActive()) {
+          raycastInto(member, ray, maxDistance, filter, precise, hit);
+        }
+      }
+      return;
+    }
+    if (!(basic instanceof FlixelObject3d object) || !object.isExists() || !object.isActive()
+        || object.isHitboxEmpty() || (filter != null && !filter.test(object))) {
+      return;
+    }
+    // Ties keep the object found first.
+    float limit = hit.hasHit() ? Math.nextDown(hit.getDistance()) : maxDistance;
+    float distance = ray.intersectBox(object.getHitbox(SCRATCH_BOX), SCRATCH_NORMAL);
+    if (distance == FlixelRay.MISS || distance > limit) {
+      return;
+    }
+    if (precise && object instanceof FlixelModel model) {
+      model.raycastTriangles(ray, limit, hit);
+      return;
+    }
+    hit.set(object, distance, ray.getOriginX() + ray.getDirectionX() * distance,
+        ray.getOriginY() + ray.getDirectionY() * distance, ray.getOriginZ() + ray.getDirectionZ() * distance,
+        SCRATCH_NORMAL.x, SCRATCH_NORMAL.y, SCRATCH_NORMAL.z);
   }
 }

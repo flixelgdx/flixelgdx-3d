@@ -28,7 +28,11 @@ import org.flixelgdx.FlixelSprite;
 import org.flixelgdx.asset.FlixelAsset;
 import org.flixelgdx.file.FlixelFile;
 import org.flixelgdx.g3d.math.FlixelBox3;
+import org.flixelgdx.g3d.math.FlixelMatrix3d;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
+import org.flixelgdx.g3d.math.FlixelRay;
+import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.g3d.physics.FlixelRaycastHit;
 import org.flixelgdx.math.FlixelMatrix;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -79,6 +83,12 @@ import java.util.Objects;
  * <p>Like a sprite that takes the size of its graphic, a model sizes its hitbox (see {@link FlixelObject3d}) to the
  * box around its mesh, or around every mesh of a loaded file, whenever a mesh is set or a file is loaded. Turning or
  * scaling the model later does not change the hitbox; call {@link #updateHitbox()} to measure it again.
+ *
+ * <h2>Precise raycasts</h2>
+ *
+ * <p>{@link #raycastTriangles(FlixelRay, float, FlixelRaycastHit)} tests a ray against the triangles the model draws,
+ * for precise picking. It reads the positions and indices every {@link FlixelMesh} already keeps in memory (to upload
+ * them again after a GPU loss), so it costs no extra memory.
  */
 public class FlixelModel extends FlixelObject3d {
 
@@ -86,6 +96,9 @@ public class FlixelModel extends FlixelObject3d {
   private static final FlixelMaterial[] NO_MATERIALS = {};
   private static final FlixelBox3 SCRATCH_BOUNDS = new FlixelBox3();
   private static final FlixelBox3 SCRATCH_PART = new FlixelBox3();
+  private static final FlixelMatrix SCRATCH_INVERSE = new FlixelMatrix();
+  private static final FlixelRay LOCAL_RAY = new FlixelRay();
+  private static final FlixelVector3 SCRATCH_VECTOR = new FlixelVector3();
 
   @Nullable
   private FlixelMesh mesh;
@@ -250,6 +263,54 @@ public class FlixelModel extends FlixelObject3d {
   }
 
   /**
+   * Finds the nearest triangle the model draws that a ray hits, and fills {@code hit} with it when it is nearer than
+   * {@code maxDistance}.
+   *
+   * <p>Only what is drawn counts: nothing when the model is hidden, and for a loaded file, the meshes of the visible
+   * nodes of its default scene. Both sides of every triangle can be hit. Each mesh is tested in its own space: the
+   * ray is moved there with the inverse of the mesh's world matrix, tested against the mesh's bounds first, then
+   * against every triangle, so the cost grows with the number of triangles of the meshes the ray passes near. The
+   * vertex data comes from {@link FlixelMesh#getVertices()} and {@link FlixelMesh#getIndices()}, which every mesh
+   * keeps in memory anyway.
+   *
+   * <p>The hit's object is this model; its node (for a loaded file), mesh and triangle index say exactly what was
+   * hit, and its normal is the triangle's, turned toward the ray's origin. When nothing is hit, {@code hit} is left
+   * as it was, so this can refine a hit found earlier. Nothing is allocated.
+   *
+   * @param ray The ray, in world space.
+   * @param maxDistance The farthest distance along the ray that counts, in meters.
+   * @param hit Receives the hit, only when one is found.
+   * @return {@code true} if a triangle was hit within {@code maxDistance}.
+   */
+  public boolean raycastTriangles(@NotNull FlixelRay ray, float maxDistance, @NotNull FlixelRaycastHit hit) {
+    if (!visible) {
+      return false;
+    }
+    FlixelModelData shown = data;
+    if (shown == null) {
+      return mesh != null && raycastMesh(ray, mesh, getWorldMatrix(), null, maxDistance, hit);
+    }
+    boolean found = false;
+    float limit = maxDistance;
+    for (int i = 0; i < nodes.length; i++) {
+      int meshIndex = shown.getNodeMesh(i);
+      if (meshIndex < 0 || !shown.isNodeInScene(i) || !isNodeShown(shown, i)) {
+        continue;
+      }
+      FlixelModelNode node = nodes[i];
+      int first = shown.getMeshFirstPrimitive(meshIndex);
+      int end = first + shown.getMeshPrimitiveCount(meshIndex);
+      for (int p = first; p < end; p++) {
+        if (raycastMesh(ray, shown.getPrimitive(p), node.getWorldMatrix(), node, limit, hit)) {
+          found = true;
+          limit = hit.getDistance();
+        }
+      }
+    }
+    return found;
+  }
+
+  /**
    * Returns the first node of the loaded file with the given name.
    *
    * @param name The node's name in the file.
@@ -384,6 +445,68 @@ public class FlixelModel extends FlixelObject3d {
     }
     data = null;
     ownsData = false;
+  }
+
+  // Tests a ray against one mesh drawn with a world matrix and fills hit with the nearest triangle within reach.
+  private boolean raycastMesh(FlixelRay ray, FlixelMesh shape, FlixelMatrix world, @Nullable FlixelModelNode node,
+      float maxDistance, FlixelRaycastHit hit) {
+    if (shape.getTriangleCount() == 0 || !FlixelMatrix3d.invert(world, SCRATCH_INVERSE)) {
+      return false;
+    }
+    FlixelVector3 v = SCRATCH_VECTOR.set(ray.getOriginX(), ray.getOriginY(), ray.getOriginZ())
+        .transformPoint(SCRATCH_INVERSE);
+    float originX = v.x;
+    float originY = v.y;
+    float originZ = v.z;
+    v.set(ray.getDirectionX(), ray.getDirectionY(), ray.getDirectionZ()).transformDirection(SCRATCH_INVERSE);
+    // The local ray is normalized again, so a local distance is the world distance times this length.
+    float stretch = v.length();
+    if (!(stretch > 0f) || Float.isInfinite(stretch)) {
+      return false;
+    }
+    FlixelRay local = LOCAL_RAY.set(originX, originY, originZ, v.x, v.y, v.z);
+    float limit = maxDistance * stretch;
+    float boundsDistance = local.intersectBox(shape.getBounds());
+    if (boundsDistance == FlixelRay.MISS || boundsDistance > limit) {
+      return false;
+    }
+    float[] vertices = shape.getVertices();
+    int[] indices = shape.getIndices();
+    int best = -1;
+    float bestDistance = limit;
+    for (int i = 0; i < indices.length; i += 3) {
+      int a = indices[i] * FlixelMesh.FLOATS_PER_VERTEX;
+      int b = indices[i + 1] * FlixelMesh.FLOATS_PER_VERTEX;
+      int c = indices[i + 2] * FlixelMesh.FLOATS_PER_VERTEX;
+      float distance = local.intersectTriangle(vertices[a], vertices[a + 1], vertices[a + 2], vertices[b],
+          vertices[b + 1], vertices[b + 2], vertices[c], vertices[c + 1], vertices[c + 2]);
+      if (distance != FlixelRay.MISS && distance <= bestDistance && (best < 0 || distance < bestDistance)) {
+        best = i / 3;
+        bestDistance = distance;
+      }
+    }
+    if (best < 0) {
+      return false;
+    }
+    int a = indices[best * 3] * FlixelMesh.FLOATS_PER_VERTEX;
+    int b = indices[best * 3 + 1] * FlixelMesh.FLOATS_PER_VERTEX;
+    int c = indices[best * 3 + 2] * FlixelMesh.FLOATS_PER_VERTEX;
+    local.intersectTriangle(vertices[a], vertices[a + 1], vertices[a + 2], vertices[b], vertices[b + 1],
+        vertices[b + 2], vertices[c], vertices[c + 1], vertices[c + 2], v);
+    // Normals move with the inverse transpose of the world matrix, so they stay at right angles to the surface.
+    float[] m = SCRATCH_INVERSE.val;
+    float nx = m[FlixelMatrix.M00] * v.x + m[FlixelMatrix.M10] * v.y + m[FlixelMatrix.M20] * v.z;
+    float ny = m[FlixelMatrix.M01] * v.x + m[FlixelMatrix.M11] * v.y + m[FlixelMatrix.M21] * v.z;
+    float nz = m[FlixelMatrix.M02] * v.x + m[FlixelMatrix.M12] * v.y + m[FlixelMatrix.M22] * v.z;
+    v.set(nx, ny, nz).normalize();
+    if (v.dot(ray.getDirectionX(), ray.getDirectionY(), ray.getDirectionZ()) > 0f) {
+      v.negate();
+    }
+    float distance = bestDistance / stretch;
+    hit.set(this, distance, ray.getOriginX() + ray.getDirectionX() * distance,
+        ray.getOriginY() + ray.getDirectionY() * distance, ray.getOriginZ() + ray.getDirectionZ() * distance, v.x, v.y,
+        v.z).setTriangle(node, shape, best);
+    return true;
   }
 
   // Grows the box by a local box moved into the world.

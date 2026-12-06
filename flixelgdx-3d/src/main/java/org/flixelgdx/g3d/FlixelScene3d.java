@@ -29,10 +29,17 @@ import org.flixelgdx.FlixelObject;
 import org.flixelgdx.FlixelSprite;
 import org.flixelgdx.backend.gpu.FlixelGpuRenderTarget;
 import org.flixelgdx.collections.FlixelArray;
+import org.flixelgdx.g3d.math.FlixelMatrix3d;
+import org.flixelgdx.g3d.math.FlixelRay;
+import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.g3d.physics.FlixelPhysics3d;
+import org.flixelgdx.g3d.physics.FlixelRaycastHit;
 import org.flixelgdx.graphics.FlixelBatch;
 import org.flixelgdx.graphics.FlixelFrame;
 import org.flixelgdx.graphics.FlixelRenderTarget;
 import org.flixelgdx.graphics.FlixelTexture;
+import org.flixelgdx.math.FlixelMath;
+import org.flixelgdx.math.FlixelMatrix;
 import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -41,6 +48,7 @@ import io.github.stringdotjar.jwebgpu.GpuTexture;
 import io.github.stringdotjar.jwebgpu.GpuTextureView;
 
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * A window into a 3D world that you add to a normal FlixelGDX state, like a sprite.
@@ -99,6 +107,24 @@ import java.util.Objects;
  * chooses smooth or sharp scaling when the 2D camera zooms. The background color starts fully transparent, so
  * whatever was drawn behind the scene shows through where no 3D object covers it.
  *
+ * <h2>Raycasts and picking</h2>
+ *
+ * <p>{@link #raycast(float, float, float, float, float, float, float, FlixelRaycastHit)} finds the nearest 3D object
+ * a ray hits, and {@link #raycastScreen(float, float, FlixelRaycastHit)} does the same for a point on the scene, such
+ * as the mouse, through the scene's camera. Both fill a {@link FlixelRaycastHit} you keep, so they create no garbage:
+ *
+ * <pre>{@code
+ * private final FlixelRaycastHit hit = new FlixelRaycastHit();
+ *
+ * public void update(float elapsed) {
+ *   super.update(elapsed);
+ *   if (Flixel.mouse.justPressed(FlixelMouseButton.LEFT)
+ *       && scene.raycastScreen(Flixel.mouse.getWorldX(), Flixel.mouse.getWorldY(), null, true, hit)) {
+ *     selected = hit.getObject(); // The object under the mouse, tested against its triangles.
+ *   }
+ * }
+ * }</pre>
+ *
  * <p>{@link #destroy()} destroys the 3D children and the camera, and frees the targets. Meshes and materials are
  * not destroyed, because they may be shared (see {@link FlixelModel#destroy()}).
  */
@@ -112,6 +138,10 @@ public class FlixelScene3d extends FlixelObject {
   private final FlixelColor ambientColor = new FlixelColor(0.25f, 0.25f, 0.25f, 1f);
   private final FlixelColor backgroundColor = new FlixelColor(0f, 0f, 0f, 0f);
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
+  private final FlixelRay ray = new FlixelRay();
+  private final FlixelMatrix inverseCombined = new FlixelMatrix();
+  private final FlixelVector3 nearPoint = new FlixelVector3();
+  private final FlixelVector3 farPoint = new FlixelVector3();
   private FlixelCamera3d camera;
   @Nullable
   private FlixelRenderTarget colorTarget;
@@ -126,6 +156,7 @@ public class FlixelScene3d extends FlixelObject {
   private int targetHeight;
   private int drawnCount;
   private int culledCount;
+  private float screenRayLength;
 
   private boolean antialiasing;
   private boolean registered;
@@ -263,6 +294,159 @@ public class FlixelScene3d extends FlixelObject {
     camera.destroy();
     lights.clear();
     releaseTargets();
+  }
+
+  /**
+   * Finds the nearest 3D object of this scene that a ray hits, testing hitboxes only.
+   *
+   * @param originX The x of the ray's starting point, in the 3D world.
+   * @param originY The y of the ray's starting point.
+   * @param originZ The z of the ray's starting point.
+   * @param directionX The x of the ray's direction. It does not need to have a length of 1.
+   * @param directionY The y of the ray's direction.
+   * @param directionZ The z of the ray's direction.
+   * @param maxDistance The farthest distance along the ray that counts, in meters.
+   * @param hit Receives the nearest hit, and is cleared on a miss.
+   * @return {@code true} if an object was hit within {@code maxDistance}.
+   * @throws IllegalArgumentException If the direction has no length.
+   * @see #raycast(float, float, float, float, float, float, float, Predicate, boolean, FlixelRaycastHit)
+   */
+  public boolean raycast(float originX, float originY, float originZ, float directionX, float directionY,
+      float directionZ, float maxDistance, @NotNull FlixelRaycastHit hit) {
+    return raycast(originX, originY, originZ, directionX, directionY, directionZ, maxDistance, null, false, hit);
+  }
+
+  /**
+   * Finds the nearest 3D object of this scene that a ray hits.
+   *
+   * <p>Every child that exists and is active (inside groups too) is tested against its hitbox, unless the filter
+   * turns it down. With {@code precise} set, a {@link FlixelModel} whose hitbox is hit only counts when the ray also
+   * hits one of the triangles it draws, and the hit then names the node, mesh and triangle (see
+   * {@link FlixelPhysics3d#raycast(IFlixelBasic3d, FlixelRay, float, Predicate, boolean, FlixelRaycastHit)}).
+   *
+   * <pre>{@code
+   * // Can the guard see the player? Walls block the view, other guards do not.
+   * private final Predicate<FlixelObject3d> onlyWalls = object -> object instanceof Wall;
+   *
+   * boolean blocked = scene.raycast(gx, gy, gz, px - gx, py - gy, pz - gz, distanceToPlayer, onlyWalls, false, hit);
+   * }</pre>
+   *
+   * @param originX The x of the ray's starting point, in the 3D world.
+   * @param originY The y of the ray's starting point.
+   * @param originZ The z of the ray's starting point.
+   * @param directionX The x of the ray's direction. It does not need to have a length of 1.
+   * @param directionY The y of the ray's direction.
+   * @param directionZ The z of the ray's direction.
+   * @param maxDistance The farthest distance along the ray that counts, in meters.
+   * @param filter Returns whether an object may be hit, or {@code null} for every object. Store it in a field so no
+   *     lambda is created every frame.
+   * @param precise {@code true} to test models against their triangles after their hitbox.
+   * @param hit Receives the nearest hit, and is cleared on a miss.
+   * @return {@code true} if an object was hit within {@code maxDistance}.
+   * @throws IllegalArgumentException If the direction has no length.
+   */
+  public boolean raycast(float originX, float originY, float originZ, float directionX, float directionY,
+      float directionZ, float maxDistance, @Nullable Predicate<FlixelObject3d> filter, boolean precise,
+      @NotNull FlixelRaycastHit hit) {
+    ray.set(originX, originY, originZ, directionX, directionY, directionZ);
+    return FlixelPhysics3d.raycast(members, ray, maxDistance, filter, precise, hit);
+  }
+
+  /**
+   * Finds the nearest 3D object under a point of the scene, testing hitboxes only.
+   *
+   * @param x The x of the point, in the same 2D coordinates as the scene's position.
+   * @param y The y of the point, in the same 2D coordinates as the scene's position.
+   * @param hit Receives the nearest hit, and is cleared on a miss.
+   * @return {@code true} if an object is under the point.
+   * @see #raycastScreen(float, float, Predicate, boolean, FlixelRaycastHit)
+   */
+  public boolean raycastScreen(float x, float y, @NotNull FlixelRaycastHit hit) {
+    return raycastScreen(x, y, null, false, hit);
+  }
+
+  /**
+   * Finds the nearest 3D object under a point of the scene, such as the mouse.
+   *
+   * <p>The point is turned into a ray through the scene's camera with {@link #getScreenRay(float, float, FlixelRay)},
+   * which accounts for where the scene is, how big it is and its angle, so it works for a scene that does not fill
+   * the window. The ray runs from the camera's near plane to its far plane, and the hit's distance is measured from
+   * the near plane. A point outside the scene hits nothing.
+   *
+   * @param x The x of the point, in the same 2D coordinates as the scene's position: {@code Flixel.mouse.getWorldX()}
+   *     for a scene that scrolls with the 2D camera (a scroll factor of 1, the default).
+   * @param y The y of the point, in the same 2D coordinates as the scene's position.
+   * @param filter Returns whether an object may be hit, or {@code null} for every object.
+   * @param precise {@code true} to test models against their triangles after their hitbox, which is what picking
+   *     usually wants.
+   * @param hit Receives the nearest hit, and is cleared on a miss.
+   * @return {@code true} if an object is under the point.
+   */
+  public boolean raycastScreen(float x, float y, @Nullable Predicate<FlixelObject3d> filter, boolean precise,
+      @NotNull FlixelRaycastHit hit) {
+    if (!getScreenRay(x, y, ray)) {
+      hit.reset();
+      return false;
+    }
+    return FlixelPhysics3d.raycast(members, ray, screenRayLength, filter, precise, hit);
+  }
+
+  /**
+   * Turns a point of the scene into the ray that the camera sees through it, from the near plane toward the far
+   * plane.
+   *
+   * <p>The point is in the same 2D coordinates as the scene's position (y down). It is first moved into the scene's
+   * own rectangle, undoing the scene's angle, then into the camera's view: the top-left corner of the scene is the
+   * top-left of what the camera sees. The camera's aspect ratio is set to the scene's width divided by its height
+   * first, as the renderer does, and the projection follows the active renderer's depth range.
+   *
+   * @param x The x of the point.
+   * @param y The y of the point.
+   * @param out Receives the ray. It is left alone when this returns {@code false}.
+   * @return {@code false} when the point is outside the scene, the scene has no size, or the camera cannot be
+   *     inverted.
+   */
+  public boolean getScreenRay(float x, float y, @NotNull FlixelRay out) {
+    float w = getWidth();
+    float h = getHeight();
+    if (!(w > 0f && h > 0f)) {
+      return false;
+    }
+    float localX = x - getX();
+    float localY = y - getY();
+    float angle = getAngle();
+    if (angle != 0f) {
+      // The scene is drawn turned clockwise by its angle around its center, so turn the point back.
+      float radians = angle * FlixelMath.DEG_TO_RAD;
+      float cos = (float) Math.cos(radians);
+      float sin = (float) Math.sin(radians);
+      float dx = localX - w * 0.5f;
+      float dy = localY - h * 0.5f;
+      localX = w * 0.5f + cos * dx + sin * dy;
+      localY = h * 0.5f - sin * dx + cos * dy;
+    }
+    if (localX < 0f || localX > w || localY < 0f || localY > h) {
+      return false;
+    }
+    camera.setAspect(w / h);
+    if (!FlixelMatrix3d.invert(camera.getCombined(), inverseCombined)) {
+      return false;
+    }
+    float ndcX = localX / w * 2f - 1f;
+    float ndcY = 1f - localY / h * 2f;
+    float nearDepth = Flixel.graphics.isDepthZeroToOne() ? 0f : -1f;
+    nearPoint.set(ndcX, ndcY, nearDepth).project(inverseCombined);
+    farPoint.set(ndcX, ndcY, 1f).project(inverseCombined);
+    float dx = farPoint.x - nearPoint.x;
+    float dy = farPoint.y - nearPoint.y;
+    float dz = farPoint.z - nearPoint.z;
+    float length = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(length > 0f) || Float.isInfinite(length)) {
+      return false;
+    }
+    screenRayLength = length;
+    out.set(nearPoint.x, nearPoint.y, nearPoint.z, dx, dy, dz);
+    return true;
   }
 
   /**
