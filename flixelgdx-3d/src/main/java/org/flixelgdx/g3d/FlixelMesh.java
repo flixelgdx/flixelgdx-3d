@@ -70,9 +70,10 @@ import java.util.Objects;
  * up runs ({@code bitangent = cross(normal, tangent.xyz) * w}, pointing toward the top of the image).
  *
  * <p>Tangents are optional. A mesh without them keeps the plain {@value #FLOATS_PER_VERTEX}-float layout and costs
- * no extra memory; a shader then has to work the tangent out per pixel from screen-space derivatives,
+ * no extra memory; the physically based shader then works the tangent out per pixel from screen-space derivatives,
  * which needs nothing stored but is less exact. {@link #generateTangents()} computes them once from the positions,
- * normals and texture coordinates. They are kept in their own array and GPU buffer, next to the vertices, so meshes without normal maps
+ * normals and texture coordinates, and glTF models get them from the file or have them computed when their material
+ * has a normal map. They are kept in their own array and GPU buffer, next to the vertices, so meshes without normal maps
  * never pay for them.
  *
  * <h2>Bounds</h2>

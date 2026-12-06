@@ -6,7 +6,7 @@ it is put together and why.
 > [!NOTE]
 > The extension is in its second phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
 > culling and transparency), static glTF loading, arcade physics, raycasts, 3D sprites, fog, low-resolution
-> scenes, toon shading, outlines and the retro preset exist (see
+> scenes, toon shading, outlines, the retro preset, physically based materials and point and spot lights exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -73,28 +73,29 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
   scene, and its own `lookAt(...)` points the lens (not the back) at the target. The view (the inverse of its world
   matrix), the projection and their product are cached and rebuilt only after a change, and the projection uses
   `Flixel.graphics.isDepthZeroToOne()`. Its `getFrustum()` is cached the same way.
-- **`FlixelLight`**: a directional light (direction, color, intensity, on or off). Its `Type` enum has only
-  `DIRECTIONAL` today; point and spot lights will be new values with their own settings, and the uniform layout
-  already reserves a position, a range and a cone for them.
+- **`FlixelLight`**: a directional, point or spot light (`Type`), with a direction, a position, a color, an
+  intensity, a range and a cone (degrees, or radians with the `Rad` methods), on or off. `attachTo(object)` makes its
+  position and direction count in a 3D object's space, so it follows the object; see
+  [Lights and physically based shading](#lights-and-physically-based-shading).
 
 ### Rendering (`org.flixelgdx.g3d`)
 
 - **`FlixelScene3d`**: the entry point, described below.
-- **`FlixelMesh`**: interleaved vertices (position, normal, texture coordinate; 32 bytes each) and 32-bit triangle
-  indices, uploaded once to two GPU buffers and kept in memory to upload again after a device loss. `box(...)`,
+- **`FlixelMesh`**: interleaved vertices (position, normal, texture coordinate; 32 bytes each), optional tangents
+  (16 bytes each, in a second buffer) and 32-bit triangle indices, uploaded once to two GPU buffers and kept in memory to upload again after a device loss. `box(...)`,
   `plane(...)` and `sphere(...)` build the built-in shapes on the CPU: y-up, right-handed, counterclockwise front
   faces, unit normals pointing out, and texture coordinates from the top-left. Every mesh measures the box around
   its vertices once when it is created (`getBounds()`).
-- **`FlixelShader3d`**: one WGSL file put after the 3D preamble. The built-in `unlit()` and `lit()` shaders are
-  shared; `load(FlixelFile)` reads a custom one, usually from `shaders/3d/`. The uniform struct at
+- **`FlixelShader3d`**: one WGSL file put after the 3D preamble. The built-in `unlit()`, `lit()`, `toon()` and
+  `pbr()` shaders are shared; `load(FlixelFile)` reads a custom one, usually from `shaders/3d/`. The uniform struct at
   `@group(1) @binding(0)` is laid out with the framework's `FlixelWgslLayout`, the same parser 2D shaders use.
-- **`FlixelMaterial`**: a shader plus a base color, an optional texture (`setTexture(...)`, or `loadTexture(...)`
-  through `Flixel.assets`) with its own filter and wrap modes, double-sided drawing, and its own copy of the shader's
+- **`FlixelMaterial`**: a shader plus a base color, up to five textures (one per `TextureSlot`: base color,
+  metallic-roughness, normal, occlusion and emissive; `setTexture(...)`, or `loadTexture(...)` through
+  `Flixel.assets`) sharing one filter and pair of wrap modes, double-sided drawing, and its own copy of the shader's
   uniforms, set by name with `setUniform(...)` (stored in the framework's `FlixelUniformBuffer`). Its alpha mode
   (`OPAQUE`, `MASK` with a cutoff, or `BLEND`) decides how alpha is used; see
-  [Culling and transparency](#culling-and-transparency). It also keeps an emissive color, and metallic and roughness
-  values, filled in by glTF files for the realistic shading that comes later; the built-in shaders do not use them
-  yet.
+  [Culling and transparency](#culling-and-transparency). Its physically based values (metallic, roughness,
+  emissive color and strength, normal scale and occlusion strength) are used by `FlixelMaterial.pbr(color)`.
 - **`FlixelRenderer3d`**: the object `draw3d(...)` receives. `drawMesh(mesh, material, worldMatrix)` records one
   draw (`drawMesh(mesh, material, worldMatrix, mirrored)` takes the mirrored flag an object cached). There is one
   renderer for the game.
@@ -147,9 +148,10 @@ mirroring the 2D contract:
 |-----------------|------|------|-----------------|
 | 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights, fog, the color target's size, retro bits and color levels (784 bytes) | Uniform ring, dynamic offset per scene |
 | 0 / 1 | `flixelObject` | Model and normal matrices, a tint, a texture coordinate transform and an outline size (176 bytes) | Uniform ring, dynamic offset per draw |
-| 0 / 2 | `flixelMaterial` | Base color, alpha cutoff, toon bands and rim light (48 bytes) | The material's own small buffer, written when a value changes |
-| 0 / 3 | `flixelTexture` | The material's texture, or a white pixel | Material bind group |
-| 0 / 4 | `flixelSampler` | The material's filter (by default the texture's smooth flag) and wrap modes | Material bind group, one shared sampler per combination |
+| 0 / 2 | `flixelMaterial` | Base color, alpha cutoff, toon bands, rim light, normal scale, emissive color and strength, metallic, roughness and occlusion strength (80 bytes) | The material's own small buffer, written when a value changes |
+| 0 / 3 | `flixelTexture` | The base color texture, or a white pixel | Material bind group |
+| 0 / 4 | `flixelSampler` | The material's filter (by default its first texture's smooth flag) and wrap modes, for all of its textures | Material bind group, one shared sampler per combination |
+| 0 / 5 to 8 | `flixelMetallicRoughnessTexture`, `flixelNormalTexture`, `flixelOcclusionTexture`, `flixelEmissiveTexture` | The other textures, or a white pixel (a flat normal for the normal map) | Material bind group |
 | 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
 
 Every draw binds group 0 with two dynamic offsets (the scene's frame slice and the object's slice). The ring is one
@@ -157,12 +159,13 @@ uniform buffer that is rewound at the start of every frame and filled front to b
 device's `minUniformBufferOffsetAlignment`; it starts at 256 KB and doubles (up to 64 MB) the frame after one did not
 fit. Nothing else is created while drawing:
 
-- **Pipelines** are cached by a number built from the shader, the vertex layout, the color and depth formats, the
+- **Pipelines** are cached by a number built from the shader, the vertex layout (plain, or with a tangent buffer), the color and depth formats, the
   culling mode (back, none for double-sided materials, or front for outlines), the front face winding (clockwise for
   mirrored meshes), and the alpha mode (which decides the blend state and whether depth is written).
 - **Bind groups** are built once per material and sampler filter (a material drawn both in a scene that forces
-  nearest filtering and in one that does not keeps two) and rebuilt only when its texture view, its sampler or the
-  ring buffer changes.
+  nearest filtering and in one that does not keeps two) and rebuilt only when one of its five texture views, its
+  sampler or the ring buffer changes. All textures live in group 0, because group 1 belongs to custom shaders and the
+  shader plugin checks one framework group; five textures stay far below WebGPU's limit of 16 per stage.
 - **Meshes** are uploaded once. Materials upload their base color and uniforms only when they change, so a
   material holds one set of values per frame.
 - After a device loss everything is rebuilt from the data kept in memory, the next time it is drawn.
@@ -183,6 +186,47 @@ with a density) and its values, set with `FlixelScene3d.setLinearFog(...)`, `set
 `clearFog()`. The built-in shaders end with `flixel3d_apply_fog(color, worldPosition)`, which mixes the on-screen
 color toward the fog color by `flixel3d_fog_amount(worldPosition)` (measured from the camera's position); custom
 shaders call it the same way.
+
+#### Lights and physically based shading
+
+**Lights.** `FlixelLight.directional(...)`, `point(x, y, z)` and `spot(x, y, z, dx, dy, dz)` (with
+`setCone(inner, outer)` in degrees or `setConeRad(...)`) fill the 64-byte light slots of `flixelFrame`. Point and spot
+lights fade the way glTF's `KHR_lights_punctual` recommends: the inverse square of the distance, times the window
+`clamp(1 - (distance / range)^4, 0, 1)` when a range is set (0 means no limit), and spot lights also fade with
+`clamp((cos - cosOuter) / (cosInner - cosOuter), 0, 1)^2`. So an intensity of 1 gives the full color at 1 meter.
+`flixel3d_light_at(light, worldPosition)` in the preamble and `FlixelLight.getAmountAt(x, y, z)` in Java compute the
+same thing. The lit, toon and PBR shaders handle all three kinds.
+
+```java
+scene.addLight(FlixelLight.point(0f, 2f, 0f).setIntensity(8f).setRange(6f));
+scene.addLight(FlixelLight.spot(0f, 1.5f, 0f, 0f, 0f, -1f, 15f, 25f).setIntensity(20f).attachTo(player));
+```
+
+A scene sends up to 8 enabled lights. With more, the renderer picks 8 every frame without allocating: directional
+lights first in their order, then point and spot lights by the distance from the camera to the edge of their reach
+(distance minus range). An attached light reads its object's world matrix when the frame uniform is written.
+
+**Physically based materials.** `FlixelMaterial.pbr(color)` (the built-in `FlixelShader3d.pbr()`) follows glTF's
+metallic-roughness model: the specular term is Cook-Torrance with the GGX distribution, the height-correlated
+Smith-GGX visibility and Schlick's Fresnel (`f0` is 0.04 for non-metals and the base color for metals), the diffuse
+term is Lambert scaled by `1 - F`, roughness is kept at 0.045 or more, and everything happens in linear light before
+`flixel3d_to_srgb(...)`, fog and the retro helpers. Light radiance is multiplied by pi to cancel the `1 / pi` of the
+diffuse term, so a white matte PBR surface is as bright as a lit (Lambert) one under the same light. The ambient term
+is the scene's ambient color times the diffuse color plus an analytic approximation of the split-sum environment
+lookup table (so metals keep some ambient light), times the occlusion texture. There is no tone mapping, and no
+image-based lighting (environment maps) yet; that is future work. The `FlixelBrdf` class holds a CPU copy of the
+terms for unit tests.
+
+**Normal maps and tangents.** A mesh may carry one tangent per vertex (`vec4`, with the handedness in w) in a
+second vertex buffer at location 3. Meshes without them keep the 32-byte layout and pay nothing. With tangents, the
+renderer picks the vertex layout id 1 in the pipeline key and the preamble's `flixel3d_vs_tangent` entry point (a
+custom `vs_main` is used as it is and ignores the extra buffer). Without them, `flixel3d_surface_normal(...)` works
+the tangent out per pixel from screen-space derivatives of the position and texture coordinate. The trade-off: stored
+tangents cost 16 bytes per vertex but match the MikkTSpace tangents normal maps are baked with, while derivative
+tangents cost nothing in memory but are faceted per triangle and wrong at mirrored texture seams; both work on every
+WebGPU device. `FlixelMesh.computeTangents(...)` (and `generateTangents()`) builds MikkTSpace-style tangents:
+per-triangle `dP/du` and `dP/dv`, weighted by the corner angle, made perpendicular to the normal, without the vertex
+splitting of the full algorithm.
 
 #### Toon shading, outlines and the retro look
 
@@ -317,11 +361,16 @@ Loading is split the same way the framework splits images into `FlixelGraphic` a
   URIs. Buffer views with a stride and accessors of every component type (normalized or not) are copied into the
   extension's 8-float vertex layout. Triangles, triangle strips and fans are drawn (points and lines are skipped with
   a warning), missing normals become flat normals and missing indices are generated, as the specification asks.
-  `KHR_materials_unlit`, `KHR_mesh_quantization` and `KHR_texture_transform` are supported. Sparse accessors, other
+  Materials become physically based materials with all five textures and their scale and strength;
+  `TANGENT` attributes are read, and primitives whose material has a normal map but no tangents get computed ones.
+  Meshes have one set of texture coordinates, so every texture of a material uses the coordinates and transform of its
+  first texture (a warning names any texture that asks for others), and the first texture's sampler.
+  `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization` and `KHR_texture_transform` are
+  supported. Sparse accessors, other
   required extensions (such as Draco compression) and broken data fail with a `FlixelGltfException` whose message
   names the file and the problem. Skins, animations, morph targets and cameras are ignored without failing.
 - **`FlixelModelData`** is the shared, loaded file: one `FlixelMesh` per primitive, one `FlixelMaterial` per glTF
-  material, the textures and the node tree, all in the file's order so later features (animations refer to nodes by
+  material (physically based, or unlit with `KHR_materials_unlit`), the textures and the node tree, all in the file's order so later features (animations refer to nodes by
   index) can find them. A `.glb` and `.gltf` loader is registered with `Flixel.assets`, so a file is loaded once,
   ref-counted by its handle, uploaded to the GPU once, and destroyed by `Flixel.assets.unload(path)`. Images inside
   the file become textures the data owns; image files next to it are loaded through `Flixel.assets` and shared with
@@ -478,7 +527,8 @@ optional module.
    loading, frustum culling, transparency and arcade physics (all done).
 2. **Stylized track**: billboard sprites, low-resolution scenes, fog, toon shading, outlines and a retro preset
    (done).
-3. **Realistic track**: PBR, shadows, skinning, and instancing.
+3. **Realistic track**: PBR with point and spot lights (done), then image-based lighting, shadows, skinning, and
+   instancing.
 
 ## Build system
 

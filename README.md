@@ -13,7 +13,8 @@
 
 > [!WARNING]
 > FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
-> models) with simple materials, see-through and cut-out surfaces, a 3D camera, directional lights and a depth buffer,
+> models) with simple and physically based materials, see-through and cut-out surfaces, a 3D camera, directional,
+> point and spot lights and a depth buffer,
 > skips what the camera cannot see, has arcade physics with raycasts and mouse picking, animated 3D sprites, fog and
 > a low-resolution mode (see [What exists today](#what-exists-today)). Model animation is still being built.
 
@@ -47,8 +48,14 @@ the web), and its shaders are written in WGSL.
 - **The scene and the renderer**: `FlixelScene3d`, a normal 2D object that renders its 3D children once per frame
   into its own color and depth targets and draws the result through the 2D batch; `FlixelCamera3d` (perspective or
   orthographic); `FlixelModel` (a mesh with a material); `FlixelMesh` with built-in boxes, planes and spheres;
-  `FlixelMaterial` with an unlit, a lit (Lambert) and a toon shader, a base color, an optional texture, and custom WGSL
-  shaders with uniforms set by name; and `FlixelLight` (directional) plus the scene's ambient color.
+  `FlixelMaterial` with an unlit, a lit (Lambert), a toon and a physically based (PBR) shader, a base color, up to five
+  textures, and custom WGSL shaders with uniforms set by name; and `FlixelLight` (directional, point and spot, up to 8
+  per scene) plus the scene's ambient color.
+- **Physically based materials**: `FlixelMaterial.pbr(color)` follows glTF's metallic-roughness model (Cook-Torrance
+  with GGX, height-correlated Smith visibility and Schlick Fresnel, lit in linear space) with metallic, roughness,
+  emissive color and strength, and base color, metallic-roughness, normal, occlusion and emissive textures. Normal
+  maps use per-vertex tangents when a mesh has them (`FlixelMesh.generateTangents()`) and screen-space derivatives
+  otherwise. The ambient color lights it from every direction; environment maps are not drawn yet.
 - **Culling**: every mesh measures the box around it once, and the scene skips meshes whose box is outside the
   camera's view before anything reaches the GPU (`scene.setFrustumCulling(false)` turns it off;
   `getDrawnCount()` and `getCulledCount()` show what it saved).
@@ -57,7 +64,9 @@ the web), and its shaders are written in WGSL.
   the solid ones, from far to near. Custom shaders get every mode for free. Mirrored objects (a negative scale) still
   show their outside.
 - **glTF 2.0 models**: `new FlixelModel().loadModel(file)` loads a static `.glb` or `.gltf` file (meshes,
-  materials, textures and the node tree). The file is loaded once through `Flixel.assets` and shared by every model
+  materials, textures and the node tree). Its materials become physically based materials with every texture of the
+  file (or unlit ones with `KHR_materials_unlit`), and meshes with a normal map get the file's tangents or computed
+  ones. The file is loaded once through `Flixel.assets` and shared by every model
   that shows it (`FlixelModelData`), and each part of the model is a `FlixelModelNode` you can find by name and move.
   Skins, animations and morph targets are ignored for now.
 - **Arcade physics** (`org.flixelgdx.g3d.physics`): every `FlixelObject3d` has an axis-aligned hitbox (a model sizes
@@ -191,6 +200,14 @@ scene.add(new FlixelModel(FlixelMesh.sphere(0.5f), skin));
 add(scene);
 ```
 
+A shiny metal ball lit by a lamp and a flashlight:
+
+```java
+scene.add(new FlixelModel(FlixelMesh.sphere(0.5f), FlixelMaterial.pbr(FlixelColor.GRAY).setMetallic(1f).setRoughness(0.3f)));
+scene.addLight(FlixelLight.point(1f, 2f, 1f).setIntensity(8f).setRange(10f));          // A bulb, full color at 1 meter.
+scene.addLight(FlixelLight.spot(0f, 3f, 2f, 0f, -1f, -0.7f, 15f, 25f).setIntensity(20f)); // A cone from 15 to 25 degrees.
+```
+
 ## Planned features
 
 The work is split into a shared foundation and two tracks built on top of it.
@@ -211,7 +228,8 @@ The work is split into a shared foundation and two tracks built on top of it.
 
 **Realistic track**
 
-- Physically based rendering (PBR)
+- Physically based rendering (PBR), point and spot lights (done)
+- Image-based lighting (environment maps)
 - Shadows
 - Skinned (animated) models
 - Instancing
