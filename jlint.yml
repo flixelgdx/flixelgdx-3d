@@ -211,10 +211,6 @@ overrides:
           - java.util.HexFormat
           - java.util.Locale#of
 
-# Findings that were accepted on purpose instead of fixed. The file starts empty. A recorded finding no longer warns,
-# but a new one does. Fix an entry and run `./gradlew jlintBaseline` to shrink the file.
-baseline: jlint-baseline.yml
-
 # Framework terms and names that the spelling rule would otherwise report.
 grammar:
   words:

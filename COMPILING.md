@@ -230,8 +230,7 @@ to avoid that.
 
 - **Fix**: read the reported rule name and location in the console output. Most failures are missing Javadoc, a
   banned standard Java collection, or a fully-qualified `@link`; see [jlint.yml](jlint.yml) for the full rules.
-  `./gradlew jlintFix` applies the safe automatic fixes. Accepted findings are recorded in `jlint-baseline.yml`,
-  which starts empty; after fixing one, run `./gradlew jlintBaseline` to shrink that file.
+  `./gradlew jlintFix` applies the safe automatic fixes.
 
 For anything not covered here, the framework's
 [COMPILING.md](https://github.com/flixelgdx/flixelgdx/blob/master/COMPILING.md#troubleshooting) troubleshooting

@@ -239,8 +239,7 @@ The build uses **Gradle** with the **Kotlin DSL**, set up the same way as the fr
 - **`build-logic/`**: Convention plugins for the Java 25 toolchain, Spotless, jlint, Javadoc settings, and Maven
   Central publishing.
 - **`gradle/libs.versions.toml`**: Every dependency version, including the framework version the extension targets.
-- **`jlint.yml`**: The code quality rules, following the framework's conventions. `jlint-baseline.yml` holds accepted
-  findings and starts empty.
+- **`jlint.yml`**: The code quality rules, following the framework's conventions.
 
 `./gradlew test` runs the unit tests and then checks with [JaCoCo](https://www.jacoco.org/jacoco/) that they cover
 at least 70% of the lines and 60% of the branches. The build also fails when the module has code but no tests (the

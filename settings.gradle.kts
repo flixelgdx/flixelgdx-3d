@@ -1,13 +1,5 @@
 import java.util.Properties
 
-/**
- * Root settings for the FlixelGDX 3D build.
- *
- * <p>Declares the build-logic included build so convention plugins are available to the module,
- * and centralizes repository declarations, including where the published FlixelGDX framework
- * artifacts (`org.flixelgdx:flixelgdx-core` and `org.flixelgdx:flixelgdx-gpu`) are resolved from.
- */
-
 pluginManagement {
   includeBuild("build-logic")
   repositories {
@@ -39,11 +31,6 @@ rootProject.name = "flixelgdx-3d"
 
 include("flixelgdx-3d")
 
-// The framework checkout to build against, as a composite build. The first value found wins: the
-// flixelgdx.dir Gradle property (-Pflixelgdx.dir=...), flixelgdx.dir in local.properties, the
-// FLIXELGDX_DIR environment variable, and finally a sibling ../flixelgdx checkout when one exists. A
-// relative path is resolved against this directory. Without any of them, the framework is resolved
-// from the repositories above.
 val flixelgdxDir = run {
   val fromGradle = providers.gradleProperty("flixelgdx.dir").orNull
   val fromLocal = File(settingsDir, "local.properties").takeIf { it.isFile }?.let { f ->
