@@ -226,4 +226,16 @@ class FlixelCamera3dTest {
     assertEquals(FlixelCamera3d.DEFAULT_NEAR, camera.getNear());
     assertEquals(FlixelCamera3d.DEFAULT_FAR, camera.getFar());
   }
+
+  @Test
+  void theFrustumIsCachedAndFollowsTheCamera() {
+    FlixelCamera3d camera = new FlixelCamera3d(0f, 0f, 0f);
+    assertSame(camera.getFrustum(), camera.getFrustum());
+    assertTrue(camera.getFrustum().containsPoint(0f, 0f, -10f));
+    assertFalse(camera.getFrustum().containsPoint(0f, 0f, 10f));
+    camera.lookAt(0f, 0f, 10f);
+    assertTrue(camera.getFrustum().containsPoint(0f, 0f, 10f), "turning the camera rebuilds the planes");
+    camera.setFar(5f);
+    assertFalse(camera.getFrustum().containsPoint(0f, 0f, 10f), "a nearer far plane rebuilds them too");
+  }
 }

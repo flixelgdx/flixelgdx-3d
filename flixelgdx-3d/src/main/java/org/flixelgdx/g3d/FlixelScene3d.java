@@ -124,9 +124,12 @@ public class FlixelScene3d extends FlixelObject {
   private int depthGeneration;
   private int targetWidth;
   private int targetHeight;
+  private int drawnCount;
+  private int culledCount;
 
   private boolean antialiasing;
   private boolean registered;
+  private boolean frustumCulling = true;
 
   /**
    * Creates a scene at the top-left corner of the game that fills the whole game ({@code Flixel.getDesignWidth()}
@@ -318,6 +321,17 @@ public class FlixelScene3d extends FlixelObject {
     members.draw3d(renderer);
   }
 
+  /**
+   * Stores the draw statistics of the render that just finished.
+   *
+   * @param drawn How many meshes passed the frustum test.
+   * @param culled How many meshes were skipped because they were out of view.
+   */
+  void setStats(int drawn, int culled) {
+    drawnCount = drawn;
+    culledCount = culled;
+  }
+
   private void register() {
     FlixelScene3dManager manager = FlixelScene3dManager.get();
     manager.add(this);
@@ -471,6 +485,50 @@ public class FlixelScene3d extends FlixelObject {
    */
   public @NotNull FlixelColor getColor() {
     return color;
+  }
+
+  /**
+   * Returns whether meshes out of the camera's view are skipped.
+   *
+   * @return {@code true} (the default) when the scene culls.
+   */
+  public boolean isFrustumCulling() {
+    return frustumCulling;
+  }
+
+  /**
+   * Chooses whether meshes out of the camera's view are skipped.
+   *
+   * <p>Before a mesh is drawn, the box around it ({@link FlixelMesh#getBounds()}) is moved into the world and tested
+   * against the camera's {@link FlixelCamera3d#getFrustum() frustum}. A mesh whose box is entirely outside cannot
+   * show up on screen, so it is skipped before anything is sent to the GPU. This is on by default and is almost
+   * always a win; turn it off only to check whether a missing object is being culled by mistake, for example because
+   * a custom vertex shader moves vertices far away from the mesh's own box.
+   *
+   * @param frustumCulling {@code true} to skip meshes out of view.
+   */
+  public void setFrustumCulling(boolean frustumCulling) {
+    this.frustumCulling = frustumCulling;
+  }
+
+  /**
+   * Returns how many meshes passed the frustum test the last time the scene was rendered.
+   *
+   * <p>Together with {@link #getCulledCount()} it shows how much culling saves, for example in a debugger panel.
+   *
+   * @return The number of meshes that were in view (or all of them, when culling is off).
+   */
+  public int getDrawnCount() {
+    return drawnCount;
+  }
+
+  /**
+   * Returns how many meshes were skipped because they were out of view the last time the scene was rendered.
+   *
+   * @return The number of culled meshes, 0 when culling is off.
+   */
+  public int getCulledCount() {
+    return culledCount;
   }
 
   public boolean isAntialiasing() {

@@ -24,6 +24,7 @@
 package org.flixelgdx.g3d;
 
 import org.flixelgdx.Flixel;
+import org.flixelgdx.g3d.math.FlixelFrustum;
 import org.flixelgdx.g3d.math.FlixelMatrix3d;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
 import org.flixelgdx.math.FlixelMath;
@@ -60,6 +61,7 @@ import org.jetbrains.annotations.NotNull;
  * camera), the projection ({@link #getProjection()}) and their product ({@link #getCombined()}). Like an object's
  * own matrices, each one is rebuilt only when something it depends on changed, so a camera that stands still costs
  * nothing. The projection uses the depth range of the active renderer ({@code Flixel.graphics.isDepthZeroToOne()}).
+ * The {@link #getFrustum() frustum}, the six planes around what the camera sees, is cached the same way.
  */
 public class FlixelCamera3d extends FlixelObject3d {
 
@@ -75,6 +77,7 @@ public class FlixelCamera3d extends FlixelObject3d {
   private final FlixelMatrix view = new FlixelMatrix();
   private final FlixelMatrix projection = new FlixelMatrix();
   private final FlixelMatrix combined = new FlixelMatrix();
+  private final FlixelFrustum frustum = new FlixelFrustum();
   private float fov = DEFAULT_FOV;
   private float near = DEFAULT_NEAR;
   private float far = DEFAULT_FAR;
@@ -86,6 +89,7 @@ public class FlixelCamera3d extends FlixelObject3d {
   private boolean viewDirty = true;
   private boolean projectionDirty = true;
   private boolean combinedDirty = true;
+  private boolean frustumDirty = true;
 
   /** Creates a perspective camera at the origin, looking down {@code -z}. */
   public FlixelCamera3d() {
@@ -243,8 +247,30 @@ public class FlixelCamera3d extends FlixelObject3d {
     if (combinedDirty) {
       FlixelMatrix3d.mul(projection, view, combined);
       combinedDirty = false;
+      frustumDirty = true;
     }
     return combined;
+  }
+
+  /**
+   * Returns the six planes around what this camera sees, rebuilding them first only if the camera moved, turned or
+   * changed its lens since the last call.
+   *
+   * <p>The renderer uses it to skip meshes that are out of view (see {@link FlixelScene3d#setFrustumCulling(boolean)}),
+   * and game code can use it the same way, for example to stop updating enemies the player cannot see. The planes
+   * follow the depth range of the active renderer, like {@link #getProjection()}.
+   *
+   * <p>The returned frustum belongs to this camera and is reused. Read it, but do not change it.
+   *
+   * @return The frustum, in world space.
+   */
+  public @NotNull FlixelFrustum getFrustum() {
+    getCombined();
+    if (frustumDirty) {
+      frustum.set(combined, depthZeroToOne);
+      frustumDirty = false;
+    }
+    return frustum;
   }
 
   @Override

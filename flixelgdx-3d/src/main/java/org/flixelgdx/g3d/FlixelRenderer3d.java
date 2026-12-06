@@ -29,6 +29,8 @@ import org.flixelgdx.backend.gpu.FlixelGpuTexture;
 import org.flixelgdx.backend.gpu.FlixelRingAllocator;
 import org.flixelgdx.collections.FlixelArray;
 import org.flixelgdx.collections.FlixelLongMap;
+import org.flixelgdx.g3d.math.FlixelBox3;
+import org.flixelgdx.g3d.math.FlixelFrustum;
 import org.flixelgdx.g3d.math.FlixelMatrix3d;
 import org.flixelgdx.graphics.FlixelImage;
 import org.flixelgdx.graphics.FlixelTexture;
@@ -144,6 +146,7 @@ public final class FlixelRenderer3d {
   private final FlixelLongMap<GpuRenderPipeline> pipelines = new FlixelLongMap<>();
   private final FlixelArray<FlixelShader3d> builtShaders = new FlixelArray<>(FlixelShader3d[]::new);
   private final FlixelMatrix inverse = new FlixelMatrix();
+  private final FlixelBox3 worldBox = new FlixelBox3();
   private final int[] frameData = new int[FRAME_INTS];
   private final int[] objectData = new int[OBJECT_INTS];
   private final float[] colorData = new float[4];
@@ -184,9 +187,12 @@ public final class FlixelRenderer3d {
   private GpuRenderPipeline lastPipeline;
   @Nullable
   private FlixelScene3d scene;
+  @Nullable
+  private FlixelFrustum frustum;
   private int generation;
   private int uniformAlignment = 256;
   private int drawCount;
+  private int culledCount;
   private int frameDraws;
 
   private boolean recording;
@@ -229,6 +235,10 @@ public final class FlixelRenderer3d {
    * counts in {@link #getDrawCount()}) when the mesh or material was destroyed, the material's shader cannot be used,
    * or no GPU renderer is active.
    *
+   * <p>When the scene culls ({@link FlixelScene3d#isFrustumCulling()}), the mesh's bounds are moved into the world
+   * with {@code world} first, and a mesh whose box lies entirely outside the camera's view is skipped and counted in
+   * {@link #getCulledCount()}.
+   *
    * @param mesh The shape to draw.
    * @param material How its surface looks.
    * @param world The matrix that places the mesh in the world, usually {@link FlixelObject3d#getWorldMatrix()}. It is
@@ -236,7 +246,17 @@ public final class FlixelRenderer3d {
    */
   public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world) {
     drawCount++;
-    if (!recording || mesh.isDestroyed() || material.isDestroyed()) {
+    if (scene == null || mesh.isDestroyed() || material.isDestroyed()) {
+      return;
+    }
+    if (frustum != null) {
+      mesh.getBounds().transform(world, worldBox);
+      if (frustum.testBox(worldBox) == FlixelFrustum.Result.OUTSIDE) {
+        culledCount++;
+        return;
+      }
+    }
+    if (!recording) {
       return;
     }
     FlixelShader3d shader = material.getShader();
@@ -331,15 +351,14 @@ public final class FlixelRenderer3d {
     color.clearValue.a = background.getAlpha();
     depthAttachment.view = target.getDepthView();
     pass = pass == null ? encoder.beginRenderPass(passDescriptor) : encoder.beginRenderPass(passDescriptor, pass);
-    scene = target;
     lastPipeline = null;
-    drawCount = 0;
+    startScene(target, camera);
     recording = true;
     try {
       target.drawChildren(this);
     } finally {
       recording = false;
-      scene = null;
+      endScene(target);
       pass.end();
       color.view = null;
       depthAttachment.view = null;
@@ -353,13 +372,29 @@ public final class FlixelRenderer3d {
    * @param target The scene whose children to walk.
    */
   void countScene(@NotNull FlixelScene3d target) {
-    scene = target;
-    drawCount = 0;
+    FlixelCamera3d camera = target.getCamera();
+    if (target.getHeight() > 0f) {
+      camera.setAspect(target.getWidth() / target.getHeight());
+    }
+    startScene(target, camera);
     try {
       target.drawChildren(this);
     } finally {
-      scene = null;
+      endScene(target);
     }
+  }
+
+  private void startScene(FlixelScene3d target, FlixelCamera3d camera) {
+    scene = target;
+    frustum = target.isFrustumCulling() ? camera.getFrustum() : null;
+    drawCount = 0;
+    culledCount = 0;
+  }
+
+  private void endScene(FlixelScene3d target) {
+    target.setStats(drawCount - culledCount, culledCount);
+    scene = null;
+    frustum = null;
   }
 
   /**
@@ -828,6 +863,15 @@ public final class FlixelRenderer3d {
    */
   public int getDrawCount() {
     return drawCount;
+  }
+
+  /**
+   * Returns how many meshes of the scene being drawn (or the last one) were skipped because they were out of view.
+   *
+   * @return The number of culled {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix)} calls.
+   */
+  public int getCulledCount() {
+    return culledCount;
   }
 
   /**

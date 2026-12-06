@@ -349,6 +349,7 @@ class FlixelScene3dGpuTest {
   void aFrameWithTooManyObjectsGrowsTheUniformRingForTheNextFrame() {
     FlixelMesh mesh = FlixelMesh.box(0.1f);
     FlixelMaterial material = new FlixelMaterial();
+    scene.setFrustumCulling(false);
     int count = 1500;
     for (int i = 0; i < count; i++) {
       scene.add(new FlixelModel(mesh, material, i * 0.01f, 0f, 0f));
@@ -417,5 +418,24 @@ class FlixelScene3dGpuTest {
     assertFrameIsValid();
     assertEquals(generation + 1, renderer().getGeneration());
     assertEquals(1, renderer().getFrameDraws());
+  }
+
+  @Test
+  void culledMeshesAreNotRecorded() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);
+    scene.add(new FlixelModel(mesh, material));
+    scene.add(new FlixelModel(mesh, material, 0f, 0f, 30f));
+    scene.add(new FlixelModel(mesh, material, -500f, 0f, 0f));
+    assertFrameIsValid();
+    assertEquals(1, renderer().getFrameDraws());
+    assertEquals(1, scene.getDrawnCount());
+    assertEquals(2, scene.getCulledCount());
+    scene.setFrustumCulling(false);
+    assertFrameIsValid();
+    assertEquals(3, renderer().getFrameDraws());
+    assertEquals(0, scene.getCulledCount());
+    mesh.destroy();
+    material.destroy();
   }
 }

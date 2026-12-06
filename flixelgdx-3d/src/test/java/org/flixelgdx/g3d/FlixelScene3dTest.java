@@ -178,4 +178,37 @@ class FlixelScene3dTest {
     assertTrue(scene.isAntialiasing());
     scene.destroy();
   }
+
+  @Test
+  void meshesOutOfTheCamerasViewAreCulledAndCounted() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    assertTrue(scene.isFrustumCulling());
+    FlixelModel seen = box();
+    scene.add(seen);
+    scene.add(box().setPosition(0f, 0f, 20f));
+    scene.add(box().setPosition(100f, 0f, -5f));
+    FlixelRenderer3d renderer = new FlixelRenderer3d();
+    renderer.countScene(scene);
+    assertEquals(3, renderer.getDrawCount(), "every request is counted");
+    assertEquals(2, renderer.getCulledCount(), "the box behind the camera and the one far to the side");
+    assertEquals(1, scene.getDrawnCount());
+    assertEquals(2, scene.getCulledCount());
+
+    seen.setPosition(0f, 0f, 4.95f).setScale(4f);
+    renderer.countScene(scene);
+    assertEquals(1, scene.getDrawnCount(), "a box around the camera crosses the near plane and is kept");
+
+    scene.getCamera().setPosition(100f, 0f, 5f);
+    renderer.countScene(scene);
+    assertEquals(1, scene.getDrawnCount(), "moving the camera rebuilds its frustum");
+    assertEquals(2, scene.getCulledCount());
+
+    scene.setFrustumCulling(false);
+    assertFalse(scene.isFrustumCulling());
+    renderer.countScene(scene);
+    assertEquals(3, scene.getDrawnCount());
+    assertEquals(0, scene.getCulledCount());
+    assertEquals(0, renderer.getCulledCount());
+    scene.destroy();
+  }
 }

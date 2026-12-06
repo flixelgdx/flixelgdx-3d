@@ -13,6 +13,8 @@
  *       is only one 4x4 matrix type.</li>
  *   <li>{@link org.flixelgdx.g3d.math.FlixelBox3 FlixelBox3}: an axis-aligned box, the cheap stand-in for a shape
  *       when asking whether it can be seen.</li>
+ *   <li>{@link org.flixelgdx.g3d.math.FlixelFrustum FlixelFrustum}: the six planes around what a camera sees, used
+ *       to skip objects that are out of view.</li>
  * </ul>
  *
  * <p>3D space is y-up and right-handed, and 1 unit is 1 meter, which matches glTF. Methods that take angles in

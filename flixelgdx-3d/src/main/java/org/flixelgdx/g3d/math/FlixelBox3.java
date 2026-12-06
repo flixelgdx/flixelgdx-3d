@@ -41,7 +41,7 @@ import org.jetbrains.annotations.NotNull;
  *
  * public void update(float elapsed) {
  *   model.getMesh().getBounds().transform(model.getWorldMatrix(), worldBox);
- *   boolean seen = scene.getCamera().getFrustum().testBox(worldBox) != FlixelFrustum.OUTSIDE;
+ *   boolean seen = scene.getCamera().getFrustum().testBox(worldBox) != FlixelFrustum.Result.OUTSIDE;
  * }
  * }</pre>
  *
