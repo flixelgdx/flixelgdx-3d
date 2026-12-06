@@ -1,0 +1,599 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.Flixel;
+import org.flixelgdx.asset.FlixelAsset;
+import org.flixelgdx.asset.FlixelAssetLoader;
+import org.flixelgdx.asset.FlixelAssetManager;
+import org.flixelgdx.asset.FlixelDefaultAsset;
+import org.flixelgdx.file.FlixelFile;
+import org.flixelgdx.functional.FlixelDestroyable;
+import org.flixelgdx.graphics.FlixelGraphic;
+import org.flixelgdx.graphics.FlixelImage;
+import org.flixelgdx.graphics.FlixelTexture;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Objects;
+
+/**
+ * The shared contents of one glTF model file: its meshes, materials, textures and node tree.
+ *
+ * <p>A model file is loaded once and shared by every {@link FlixelModel} that shows it, the same way one
+ * {@link FlixelGraphic} is shared by every sprite that shows the same picture. Ten ducks on screen use one copy of the
+ * duck's vertices on the GPU, uploaded once, and one copy of its texture. Each model only keeps what differs between
+ * the ducks: where it is, where each of its nodes is, and which materials it draws with.
+ *
+ * <pre>{@code
+ * // Usually you never touch this class: loadModel(...) loads the file through Flixel.assets and shares it.
+ * FlixelModel duck = new FlixelModel().loadModel(Flixel.files.internal("models/duck.glb"));
+ *
+ * // To load models in a loading state instead of mid-game, register the loader once and queue the files.
+ * FlixelModelData.registerLoader();
+ * Flixel.assets.load("models/duck.glb");
+ * }</pre>
+ *
+ * <h2>Lifetime</h2>
+ *
+ * <p>Like every asset, the data stays in memory after the last model that used it is destroyed, until
+ * {@code Flixel.assets.unload(path)} is called. Unloading destroys it: its meshes and materials are destroyed, the
+ * textures of images stored inside the file are destroyed, and image files it loaded through {@code Flixel.assets} are
+ * released. Models still using it draw nothing after that.
+ *
+ * <h2>Indices</h2>
+ *
+ * <p>Meshes, materials and nodes keep the order and indices they have in the file, so tools and later features (such
+ * as animations, which refer to nodes by index) can find them. Each glTF mesh is made of one or more
+ * <em>primitives</em>, which are the pieces drawn with one material each; every primitive becomes one
+ * {@link FlixelMesh}.
+ */
+@SuppressWarnings("jlint:hot-path-allocation")
+public final class FlixelModelData implements FlixelDestroyable {
+
+  private static final String[] EXTENSIONS = { ".glb", ".gltf" };
+
+  @Nullable
+  private static FlixelAssetManager registeredWith;
+
+  private final String path;
+  private final FlixelMesh[] primitives;
+  private final int[] primitiveMaterials;
+  private final String[] meshNames;
+  private final int[] meshFirst;
+  private final int[] meshCounts;
+  private final FlixelMaterial[] materials;
+  private final String[] materialNames;
+  @Nullable
+  private final FlixelMaterial defaultMaterial;
+  private final String[] nodeNames;
+  private final int[] nodeMeshes;
+  private final int[] nodeParents;
+  private final int[] nodeSkins;
+  private final float[] nodeTransforms;
+  private final int[] roots;
+  private final FlixelTexture[] ownedTextures;
+  private final FlixelGraphic[] graphics;
+  private final boolean[] nodeInScene;
+  private final int textureCount;
+
+  private boolean destroyed;
+
+  /**
+   * Turns parsed glTF data into meshes, materials and textures. Runs on the main thread, because it creates textures.
+   *
+   * @param gltf The parsed file.
+   * @param assets The asset manager to load image files through.
+   */
+  FlixelModelData(@NotNull FlixelGltf gltf, @NotNull FlixelAssetManager assets) {
+    path = gltf.path;
+
+    int imageCount = gltf.images.length;
+    FlixelTexture[] imageTextures = new FlixelTexture[imageCount];
+    FlixelTexture[] owned = new FlixelTexture[imageCount];
+    FlixelGraphic[] held = new FlixelGraphic[imageCount];
+    int ownedCount = 0;
+    int heldCount = 0;
+    for (int i = 0; i < imageCount; i++) {
+      FlixelGltf.Image image = gltf.images[i];
+      FlixelImage decoded = image.decoded();
+      if (decoded != null) {
+        FlixelTexture texture = Flixel.graphics.createTexture(decoded);
+        imageTextures[i] = texture;
+        owned[ownedCount++] = texture;
+      } else if (image.path() != null) {
+        FlixelGraphic graphic = loadGraphic(assets, image.path(), i);
+        if (graphic != null) {
+          imageTextures[i] = graphic.getTexture();
+          held[heldCount++] = graphic;
+        }
+      }
+    }
+    ownedTextures = trim(owned, ownedCount);
+    graphics = copy(held, heldCount);
+    textureCount = ownedCount + heldCount;
+
+    int materialCount = gltf.materials.length;
+    materials = new FlixelMaterial[materialCount];
+    String[] names = new String[materialCount];
+    for (int i = 0; i < materialCount; i++) {
+      FlixelGltf.Material source = gltf.materials[i];
+      names[i] = source.name();
+      materials[i] = createMaterial(source, gltf, imageTextures);
+    }
+    materialNames = names;
+
+    int primitiveCount = gltf.primitives.length;
+    primitives = new FlixelMesh[primitiveCount];
+    primitiveMaterials = new int[primitiveCount];
+    boolean needsDefault = false;
+    for (int i = 0; i < primitiveCount; i++) {
+      FlixelGltf.Primitive primitive = gltf.primitives[i];
+      primitives[i] = new FlixelMesh(primitive.vertices(), primitive.indices());
+      primitiveMaterials[i] = primitive.material();
+      needsDefault |= primitive.material() < 0;
+    }
+    // glTF draws a primitive without a material as plain white.
+    defaultMaterial = needsDefault ? new FlixelMaterial(FlixelShader3d.lit()).setMetallic(1f) : null;
+
+    int meshCount = gltf.meshes.length;
+    meshNames = new String[meshCount];
+    meshFirst = new int[meshCount];
+    meshCounts = new int[meshCount];
+    for (int i = 0; i < meshCount; i++) {
+      meshNames[i] = gltf.meshes[i].name();
+      meshFirst[i] = gltf.meshes[i].first();
+      meshCounts[i] = gltf.meshes[i].count();
+    }
+
+    int nodeCount = gltf.nodes.length;
+    nodeNames = new String[nodeCount];
+    nodeMeshes = new int[nodeCount];
+    nodeParents = new int[nodeCount];
+    nodeSkins = new int[nodeCount];
+    nodeTransforms = new float[nodeCount * 10];
+    for (int i = 0; i < nodeCount; i++) {
+      FlixelGltf.Node node = gltf.nodes[i];
+      nodeNames[i] = node.name();
+      nodeMeshes[i] = node.mesh();
+      nodeParents[i] = node.parent();
+      nodeSkins[i] = node.skin();
+      System.arraycopy(node.trs(), 0, nodeTransforms, i * 10, 10);
+    }
+    roots = gltf.roots;
+    nodeInScene = new boolean[nodeCount];
+    for (int i = 0; i < nodeCount; i++) {
+      int top = i;
+      while (nodeParents[top] >= 0) {
+        top = nodeParents[top];
+      }
+      for (int root : roots) {
+        if (root == top) {
+          nodeInScene[i] = true;
+          break;
+        }
+      }
+    }
+  }
+
+  /**
+   * Loads a model file right away, without sharing it through {@code Flixel.assets}.
+   *
+   * <p>The result belongs to the caller, who destroys it when it is no longer needed. Files the model points to (an
+   * external {@code .bin} buffer and images) are found next to it and read through {@code Flixel.assets}. Most games
+   * use {@link FlixelModel#loadModel(FlixelFile)} instead, which shares one copy between models.
+   *
+   * @param file The {@code .glb} or {@code .gltf} file.
+   * @return The loaded data.
+   * @throws FlixelGltfException If the file cannot be read, is broken, or needs something that is not supported.
+   */
+  public static @NotNull FlixelModelData load(@NotNull FlixelFile file) {
+    Objects.requireNonNull(file, "The model file cannot be null.");
+    return new FlixelModelData(parse(Flixel.assets, file.getPath(), file), Flixel.assets);
+  }
+
+  /**
+   * Registers the {@code .glb} and {@code .gltf} loader with {@code Flixel.assets}, so model files can be queued with
+   * {@code Flixel.assets.load(path)} in a loading state.
+   *
+   * <p>{@link FlixelModel#loadModel(FlixelFile)} calls this itself, so it is only needed before queuing model files.
+   * Calling it again does nothing, unless {@code Flixel.assets} was replaced since the last call.
+   */
+  public static void registerLoader() {
+    FlixelAssetManager assets = Flixel.assets;
+    if (registeredWith == assets) {
+      return;
+    }
+    FlixelModelData.Loader loader = new FlixelModelData.Loader();
+    for (String extension : EXTENSIONS) {
+      assets.registerLoader(extension, loader);
+    }
+    registeredWith = assets;
+  }
+
+  /**
+   * Returns the index of the first mesh with the given name.
+   *
+   * @param name The name of the mesh in the file.
+   * @return The mesh index, or -1 when no mesh has that name.
+   */
+  public int findMesh(@NotNull String name) {
+    return find(meshNames, name);
+  }
+
+  /**
+   * Returns the index of the first material with the given name.
+   *
+   * @param name The name of the material in the file.
+   * @return The material index, or -1 when no material has that name.
+   */
+  public int findMaterial(@NotNull String name) {
+    return find(materialNames, name);
+  }
+
+  /**
+   * Returns the index of the first node with the given name.
+   *
+   * @param name The name of the node in the file.
+   * @return The node index, or -1 when no node has that name.
+   */
+  public int findNode(@NotNull String name) {
+    return find(nodeNames, name);
+  }
+
+  /**
+   * Destroys the meshes, the materials and the textures of images stored in the file, and releases image files loaded
+   * through {@code Flixel.assets}. Calling it again does nothing.
+   *
+   * <p>{@code Flixel.assets.unload(path)} calls this for shared data. Models that still use the data draw nothing
+   * afterward.
+   */
+  @Override
+  public void destroy() {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    for (FlixelMesh mesh : primitives) {
+      mesh.destroy();
+    }
+    for (FlixelMaterial material : materials) {
+      material.destroy();
+    }
+    if (defaultMaterial != null) {
+      defaultMaterial.destroy();
+    }
+    for (FlixelTexture texture : ownedTextures) {
+      texture.destroy();
+    }
+    for (FlixelGraphic graphic : graphics) {
+      graphic.release();
+    }
+  }
+
+  /**
+   * Reads and parses a model file. Safe to call on a worker thread: it touches no GPU object.
+   *
+   * @param assets The asset manager whose file resolver finds the files next to the model.
+   * @param path The model's path.
+   * @param file The file to read.
+   * @return The parsed file.
+   */
+  static @NotNull FlixelGltf parse(@NotNull FlixelAssetManager assets, @NotNull String path, @NotNull FlixelFile file) {
+    byte[] bytes = file.exists() ? file.readBytes() : null;
+    if (bytes == null || bytes.length == 0) {
+      throw new FlixelGltfException("Could not load the glTF file '" + path + "': it does not exist or is empty.");
+    }
+    return FlixelGltf.parse(path, bytes, assets::resolveFile);
+  }
+
+  /**
+   * Returns the transform of a node as the file gives it: translation (3 floats), rotation as a quaternion (x, y, z,
+   * w) and scale (3 floats).
+   *
+   * @param node The node index.
+   * @param out An array of at least 10 floats to fill.
+   * @return {@code out}, for chaining.
+   */
+  public float @NotNull [] getNodeTransform(int node, float @NotNull [] out) {
+    System.arraycopy(nodeTransforms, node * 10, out, 0, 10);
+    return out;
+  }
+
+  private static @Nullable FlixelGraphic loadGraphic(FlixelAssetManager assets, String imagePath, int index) {
+    try {
+      FlixelAsset<?> asset = assets.get(imagePath);
+      if (asset.get() instanceof FlixelGraphic graphic) {
+        graphic.retain();
+        try {
+          graphic.getTexture();
+          return graphic;
+        } catch (RuntimeException e) {
+          graphic.release();
+          throw e;
+        }
+      }
+      Flixel.warn("glTF image {} at '{}' is not an image the asset manager can load, so it is not drawn.", index,
+          imagePath);
+    } catch (RuntimeException e) {
+      Flixel.warn("glTF image {} at '{}' could not be loaded, so it is not drawn: {}", index, imagePath,
+          e.getMessage());
+    }
+    return null;
+  }
+
+  private static FlixelMaterial createMaterial(
+      FlixelGltf.Material source, FlixelGltf gltf, FlixelTexture[] imageTextures) {
+    FlixelMaterial material = new FlixelMaterial(source.unlit() ? FlixelShader3d.unlit() : FlixelShader3d.lit());
+    float[] c = source.color();
+    material.setColor(FlixelGltf.linearToSrgb(c[0]), FlixelGltf.linearToSrgb(c[1]), FlixelGltf.linearToSrgb(c[2]),
+        Math.max(0f, Math.min(1f, c[3])));
+    float[] e = source.emissive();
+    material.getEmissive().set(FlixelGltf.linearToSrgb(e[0]), FlixelGltf.linearToSrgb(e[1]),
+        FlixelGltf.linearToSrgb(e[2]), 1f);
+    material.setMetallic(source.metallic()).setRoughness(source.roughness()).setAlphaMode(source.alphaMode())
+        .setAlphaCutoff(source.alphaCutoff()).setDoubleSided(source.doubleSided());
+    if (source.texture() >= 0) {
+      FlixelGltf.Texture texture = gltf.textures[source.texture()];
+      if (texture.image() >= 0 && imageTextures[texture.image()] != null) {
+        material.setTexture(imageTextures[texture.image()]);
+      }
+      material.setFilter(texture.filter()).setWrap(texture.wrapU(), texture.wrapV());
+    }
+    return material;
+  }
+
+  private static int find(String[] names, String name) {
+    Objects.requireNonNull(name, "The name cannot be null.");
+    for (int i = 0; i < names.length; i++) {
+      if (name.equals(names[i])) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private static FlixelTexture[] trim(FlixelTexture[] array, int count) {
+    FlixelTexture[] out = new FlixelTexture[count];
+    System.arraycopy(array, 0, out, 0, count);
+    return out;
+  }
+
+  private static FlixelGraphic[] copy(FlixelGraphic[] array, int count) {
+    FlixelGraphic[] out = new FlixelGraphic[count];
+    System.arraycopy(array, 0, out, 0, count);
+    return out;
+  }
+
+  /**
+   * Returns the number of glTF meshes. Each mesh has one or more primitives.
+   *
+   * @return The mesh count.
+   */
+  public int getMeshCount() {
+    return meshNames.length;
+  }
+
+  /**
+   * Returns the name of a mesh.
+   *
+   * @param mesh The mesh index.
+   * @return The name in the file, or {@code null} when it has none.
+   */
+  public @Nullable String getMeshName(int mesh) {
+    return meshNames[mesh];
+  }
+
+  /**
+   * Returns the index of the first primitive of a mesh. Its primitives follow each other.
+   *
+   * @param mesh The mesh index.
+   * @return The index of its first primitive.
+   */
+  public int getMeshFirstPrimitive(int mesh) {
+    return meshFirst[mesh];
+  }
+
+  /**
+   * Returns the number of primitives of a mesh.
+   *
+   * @param mesh The mesh index.
+   * @return The primitive count, at least 1.
+   */
+  public int getMeshPrimitiveCount(int mesh) {
+    return meshCounts[mesh];
+  }
+
+  /**
+   * Returns the number of primitives in all meshes together, which is the number of {@link FlixelMesh}es.
+   *
+   * @return The primitive count.
+   */
+  public int getPrimitiveCount() {
+    return primitives.length;
+  }
+
+  /**
+   * Returns the shape of a primitive. It is shared by every model showing this file: read it, but do not destroy it.
+   *
+   * @param primitive The primitive index.
+   * @return The mesh.
+   */
+  public @NotNull FlixelMesh getPrimitive(int primitive) {
+    return primitives[primitive];
+  }
+
+  /**
+   * Returns the material a primitive is drawn with unless a model replaces it. Primitives without a material in the
+   * file get a shared plain white one, as glTF asks.
+   *
+   * @param primitive The primitive index.
+   * @return The material.
+   */
+  public @NotNull FlixelMaterial getPrimitiveMaterial(int primitive) {
+    int index = primitiveMaterials[primitive];
+    return index >= 0 ? materials[index] : Objects.requireNonNull(defaultMaterial);
+  }
+
+  /**
+   * Returns the number of materials in the file.
+   *
+   * @return The material count, not counting the plain white material of primitives without one.
+   */
+  public int getMaterialCount() {
+    return materials.length;
+  }
+
+  /**
+   * Returns a material of the file. It is shared by every model showing this file, so changing it (for example its
+   * color) changes all of them.
+   *
+   * @param material The material index.
+   * @return The material.
+   */
+  public @NotNull FlixelMaterial getMaterial(int material) {
+    return materials[material];
+  }
+
+  /**
+   * Returns the name of a material.
+   *
+   * @param material The material index.
+   * @return The name in the file, or {@code null} when it has none.
+   */
+  public @Nullable String getMaterialName(int material) {
+    return materialNames[material];
+  }
+
+  /**
+   * Returns the number of nodes in the file, in every scene.
+   *
+   * @return The node count.
+   */
+  public int getNodeCount() {
+    return nodeNames.length;
+  }
+
+  /**
+   * Returns the name of a node.
+   *
+   * @param node The node index.
+   * @return The name in the file, or {@code null} when it has none.
+   */
+  public @Nullable String getNodeName(int node) {
+    return nodeNames[node];
+  }
+
+  /**
+   * Returns the mesh a node shows.
+   *
+   * @param node The node index.
+   * @return The mesh index, or -1 when the node has no mesh.
+   */
+  public int getNodeMesh(int node) {
+    return nodeMeshes[node];
+  }
+
+  /**
+   * Returns the parent of a node.
+   *
+   * @param node The node index.
+   * @return The parent's index, or -1 for a root node.
+   */
+  public int getNodeParent(int node) {
+    return nodeParents[node];
+  }
+
+  /**
+   * Returns the skin of a node, kept for skinning, which is not supported yet.
+   *
+   * @param node The node index.
+   * @return The skin index, or -1 when the node has none.
+   */
+  public int getNodeSkin(int node) {
+    return nodeSkins[node];
+  }
+
+  /**
+   * Returns whether a node belongs to the scene the file shows by default. Only those nodes are drawn.
+   *
+   * @param node The node index.
+   * @return {@code true} when the node or one of its ancestors is a root of the default scene.
+   */
+  public boolean isNodeInScene(int node) {
+    return nodeInScene[node];
+  }
+
+  /**
+   * Returns the root nodes of the default scene. The array belongs to the data: read it, but do not change it.
+   *
+   * @return The indices of the root nodes.
+   */
+  public int @NotNull [] getRootNodes() {
+    return roots;
+  }
+
+  /**
+   * Returns the path the data was loaded from, which is also its key in {@code Flixel.assets}.
+   *
+   * @return The model file's path.
+   */
+  public @NotNull String getPath() {
+    return path;
+  }
+
+  /**
+   * Returns the number of textures the data holds: images stored in the file plus image files it loaded.
+   *
+   * @return The number of images that loaded.
+   */
+  public int getTextureCount() {
+    return textureCount;
+  }
+
+  public boolean isDestroyed() {
+    return destroyed;
+  }
+
+  /** Loads {@code .glb} and {@code .gltf} files for {@code Flixel.assets}. */
+  private static final class Loader implements FlixelAssetLoader<FlixelModelData> {
+
+    @Override
+    public @NotNull Object loadRaw(
+        @NotNull FlixelAssetManager assets, @NotNull String path, @NotNull FlixelFile file) {
+      return parse(assets, path, file);
+    }
+
+    @Override
+    public @NotNull Object finishRaw(@NotNull FlixelAssetManager assets, @NotNull String path, @NotNull Object raw) {
+      return raw instanceof FlixelGltf gltf ? new FlixelModelData(gltf, assets) : raw;
+    }
+
+    @Override
+    public @NotNull FlixelAsset<FlixelModelData> createHandle(
+        @NotNull FlixelAssetManager assets, @NotNull String path) {
+      return new FlixelDefaultAsset<>(assets, path);
+    }
+  }
+}
