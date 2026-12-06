@@ -151,7 +151,7 @@ public final class FlixelModelData implements FlixelDestroyable {
     boolean needsDefault = false;
     for (int i = 0; i < primitiveCount; i++) {
       FlixelGltf.Primitive primitive = gltf.primitives[i];
-      primitives[i] = new FlixelMesh(primitive.vertices(), primitive.indices());
+      primitives[i] = new FlixelMesh(primitive.vertices(), primitive.indices(), primitive.tangents());
       primitiveMaterials[i] = primitive.material();
       needsDefault |= primitive.material() < 0;
     }
@@ -353,13 +353,25 @@ public final class FlixelModelData implements FlixelDestroyable {
     float[] e = source.emissive();
     material.setEmissive(FlixelGltf.linearToSrgb(e[0]), FlixelGltf.linearToSrgb(e[1]), FlixelGltf.linearToSrgb(e[2]));
     material.setMetallic(source.metallic()).setRoughness(source.roughness()).setAlphaMode(source.alphaMode())
-        .setAlphaCutoff(source.alphaCutoff()).setDoubleSided(source.doubleSided());
-    if (source.texture() >= 0) {
-      FlixelGltf.Texture texture = gltf.textures[source.texture()];
-      if (texture.image() >= 0 && imageTextures[texture.image()] != null) {
-        material.setTexture(imageTextures[texture.image()]);
+        .setAlphaCutoff(source.alphaCutoff()).setDoubleSided(source.doubleSided())
+        .setEmissiveStrength(source.emissiveStrength()).setNormalScale(source.normalScale())
+        .setOcclusionStrength(Math.max(0f, Math.min(1f, source.occlusionStrength())));
+    // Every texture of a material shares one sampler, so the first texture's sampler is used for all of them.
+    boolean sampled = false;
+    FlixelMaterial.TextureSlot[] slots = FlixelMaterial.TextureSlot.values();
+    int[] indices = source.textures();
+    for (int slot = 0; slot < indices.length; slot++) {
+      if (indices[slot] < 0) {
+        continue;
       }
-      material.setFilter(texture.filter()).setWrap(texture.wrapU(), texture.wrapV());
+      FlixelGltf.Texture texture = gltf.textures[indices[slot]];
+      if (texture.image() >= 0 && imageTextures[texture.image()] != null) {
+        material.setTexture(slots[slot], imageTextures[texture.image()]);
+      }
+      if (!sampled) {
+        material.setFilter(texture.filter()).setWrap(texture.wrapU(), texture.wrapV());
+        sampled = true;
+      }
     }
     return material;
   }

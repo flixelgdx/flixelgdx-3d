@@ -942,4 +942,40 @@ class FlixelScene3dGpuTest {
       renderer().dispose();
     }
   }
+
+  @Test
+  void theDamagedHelmetAndMetalRoughSpheresRecordWithoutValidationErrors() {
+    Path models = Paths.get("..", "test-models");
+    String[] paths = { "DamagedHelmet/glTF-Binary/DamagedHelmet.glb", "MetalRoughSpheres/glTF/MetalRoughSpheres.gltf" };
+    assumeTrue(Files.isRegularFile(models.resolve(paths[0])) && Files.isRegularFile(models.resolve(paths[1])),
+        "The sample models are not downloaded into test-models/.");
+    FlixelAssetManager savedAssets = Flixel.assets;
+    Flixel.assets = TestGltf.assets(models);
+    gpu.setImageDecoder(TestGltf::decode);
+    try {
+      FlixelModel helmet = new FlixelModel().loadModel(TestGltf.file(models, paths[0]));
+      FlixelModelData data = helmet.getModelData();
+      assertNotNull(data);
+      assertTrue(data.getPrimitive(0).hasTangents());
+      scene.add(helmet);
+      scene.addLight(FlixelLight.point(1f, 1f, 2f).setIntensity(6f));
+      scene.addLight(FlixelLight.spot(0f, 2f, 2f, 0f, -1f, -1f, 10f, 35f).setIntensity(12f));
+      scene.getCamera().setPosition(0f, 0f, 3f).lookAt(0f, 0f, 0f);
+      assertFrameIsValid();
+      assertEquals(1, renderer().getFrameDraws());
+      assertTrue(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(FlixelShader3d.pbr(),
+          FlixelRenderer3d.LAYOUT_TANGENT, FlixelRenderer3d.CULL_BACK, false, FlixelMaterial.AlphaMode.OPAQUE)));
+
+      helmet.kill();
+      FlixelModel spheres = new FlixelModel().loadModel(TestGltf.file(models, paths[1]));
+      scene.add(spheres);
+      scene.getCamera().setPosition(0f, 0f, 20f).lookAt(0f, 0f, 0f);
+      assertFrameIsValid();
+      assertTrue(renderer().getFrameDraws() > 0);
+    } finally {
+      gpu.setImageDecoder(null);
+      Flixel.assets = savedAssets;
+      renderer().dispose();
+    }
+  }
 }

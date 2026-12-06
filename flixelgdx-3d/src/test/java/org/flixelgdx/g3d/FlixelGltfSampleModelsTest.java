@@ -38,7 +38,10 @@ import java.nio.file.Paths;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -133,6 +136,36 @@ class FlixelGltfSampleModelsTest {
     FlixelModelData man = load("CesiumMan/glTF-Binary/CesiumMan.glb");
     assertEquals(1, man.getTextureCount(), "the JPEG inside the GLB file is decoded");
     man.destroy();
+  }
+
+  @Test
+  void theDamagedHelmetAndMetalRoughSpheresLoadEveryTextureOfTheirMaterials() {
+    Flixel.graphics = TestGltf.decodingGraphics();
+    for (String path : new String[] {
+        "DamagedHelmet/glTF/DamagedHelmet.gltf",
+        "DamagedHelmet/glTF-Binary/DamagedHelmet.glb",
+    }) {
+      FlixelModelData helmet = load(path);
+      FlixelMaterial material = helmet.getMaterial(0);
+      assertSame(FlixelShader3d.pbr(), material.getShader(), path);
+      for (FlixelMaterial.TextureSlot slot : FlixelMaterial.TextureSlot.values()) {
+        assertNotNull(material.getTexture(slot), path + " " + slot);
+      }
+      assertEquals(5, helmet.getTextureCount(), path);
+      assertTrue(helmet.getPrimitive(0).hasTangents(), "the helmet has a normal map but no TANGENT attribute");
+      assertEquals(1f, material.getEmissive().getRed(), 1e-4f);
+      helmet.destroy();
+    }
+    FlixelModelData spheres = load("MetalRoughSpheres/glTF/MetalRoughSpheres.gltf");
+    FlixelMaterial material = spheres.getMaterial(0);
+    assertNotNull(material.getTexture(FlixelMaterial.TextureSlot.BASE_COLOR));
+    assertNotNull(material.getTexture(FlixelMaterial.TextureSlot.METALLIC_ROUGHNESS));
+    assertNull(material.getTexture(FlixelMaterial.TextureSlot.NORMAL));
+    assertEquals(FlixelMaterial.TextureWrap.CLAMP, material.getWrapU());
+    for (int i = 0; i < spheres.getPrimitiveCount(); i++) {
+      assertFalse(spheres.getPrimitive(i).hasTangents(), "no normal map, so no tangents are computed");
+    }
+    spheres.destroy();
   }
 
   @Test

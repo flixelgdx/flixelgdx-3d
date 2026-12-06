@@ -314,6 +314,87 @@ class FlixelGltfTest {
   }
 
   @Test
+  void everyTextureSlotAndItsScaleStrengthAndExtensionsAreRead() {
+    String json = TestGltf.triangle().replace("\"accessors\"", """
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},
+          "metallicRoughnessTexture":{"index":1}},
+         "normalTexture":{"index":2,"scale":0.5},"occlusionTexture":{"index":3,"strength":0.25},
+         "emissiveTexture":{"index":4},"emissiveFactor":[1,1,1],
+         "extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":5}}},
+         {"normalTexture":{"index":2,"texCoord":1}},
+         {"occlusionTexture":{"index":3,"texCoord":1},"emissiveTexture":{"index":4}}],
+        "textures":[{},{},{},{},{}],
+        "extensionsRequired":["KHR_materials_emissive_strength"],
+        "accessors\"""");
+    FlixelGltf gltf = TestGltf.parse(json);
+    FlixelGltf.Material full = gltf.materials[0];
+    assertArrayEquals(new int[] { 0, 1, 2, 3, 4 }, full.textures());
+    assertEquals(0, full.texture());
+    assertEquals(0.5f, full.normalScale());
+    assertEquals(0.25f, full.occlusionStrength());
+    assertEquals(5f, full.emissiveStrength());
+    assertTrue(full.hasTextures());
+    FlixelGltf.Material normalOnly = gltf.materials[1];
+    assertArrayEquals(new int[] { -1, -1, 2, -1, -1 }, normalOnly.textures());
+    assertEquals(1, normalOnly.texCoord(), "a material without a base color uses its first texture's coordinates");
+    assertEquals(1f, normalOnly.normalScale());
+    assertEquals(1f, normalOnly.occlusionStrength());
+    assertEquals(1f, normalOnly.emissiveStrength());
+    assertEquals(1, gltf.materials[2].texCoord(), "the first texture decides, the second only warns");
+  }
+
+  @Test
+  void badTextureInfosAndEmissiveStrengthsAreRefused() {
+    String noIndex = TestGltf.triangle().replace("\"accessors\"",
+        "\"materials\":[{\"normalTexture\":{\"scale\":2}}],\"textures\":[{}],\"accessors\"");
+    assertFails(noIndex, "normalTexture has no texture index");
+    String negative = TestGltf.triangle().replace("\"accessors\"",
+        "\"materials\":[{\"emissiveTexture\":{\"index\":0,\"texCoord\":-1}}],\"textures\":[{}],\"accessors\"");
+    assertFails(negative, "negative texCoord");
+    String strength = TestGltf.triangle().replace("\"accessors\"", "\"materials\":[{\"extensions\":"
+        + "{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":-1}}}],\"accessors\"");
+    assertFails(strength, "emissiveStrength");
+  }
+
+  @Test
+  void tangentsAreReadFromTheFileOrComputedForNormalMaps() {
+    byte[] data = concat(floats(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f), floats(0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f),
+        floats(0f, 1f, 1f, 1f, 0f, 0f), floats(0f, 1f, 0f, -1f, 0f, 1f, 0f, -1f, 0f, 1f, 0f, -1f));
+    String views = "{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+        + "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":96,\"byteLength\":48}";
+    String accessors = "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        + "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        + "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+        + "{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}";
+    String materials = ",\"materials\":[{\"normalTexture\":{\"index\":0}},{}],\"textures\":[{}]";
+    String withTangents = json(base64(data), data.length, views, accessors,
+        "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"TANGENT\":3},\"material\":1}", materials);
+    float[] read = TestGltf.parse(withTangents).primitives[0].tangents();
+    assertNotNull(read, "the file's tangents are kept even without a normal map");
+    assertArrayEquals(new float[] { 0f, 1f, 0f, -1f }, slice(read, 0, 4));
+
+    String computed = json(base64(data), data.length, views, accessors,
+        "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"material\":0}", materials);
+    float[] tangents = TestGltf.parse(computed).primitives[0].tangents();
+    assertNotNull(tangents);
+    assertArrayEquals(new float[] { 1f, 0f, 0f, 1f }, slice(tangents, 0, 4), "u grows along x, the image is upright");
+
+    String plain = json(base64(data), data.length, views, accessors,
+        "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"material\":1}", materials);
+    assertNull(TestGltf.parse(plain).primitives[0].tangents(), "no normal map, no tangents");
+
+    String flat = json(base64(data), data.length, views, accessors,
+        "{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":2,\"TANGENT\":3},\"material\":0}", materials);
+    float[] recomputed = TestGltf.parse(flat).primitives[0].tangents();
+    assertNotNull(recomputed);
+    assertEquals(1f, recomputed[0], EPSILON, "flat normals ignore the file's tangents and compute new ones");
+
+    String wrong = json(base64(data), data.length, views, accessors.replace("\"VEC4\"", "\"VEC3\""),
+        "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TANGENT\":3}}", "");
+    assertFails(wrong, "TANGENT");
+  }
+
+  @Test
   void samplersWithoutAMagnificationFilterFollowTheMinificationFilter() {
     String json = TestGltf.triangle().replace("\"accessors\"",
         "\"textures\":[{\"sampler\":0},{\"sampler\":1},{}],\"samplers\":[{\"minFilter\":9986},{\"magFilter\":9729}],"

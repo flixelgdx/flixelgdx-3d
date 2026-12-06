@@ -157,6 +157,35 @@ class FlixelModelDataTest {
   }
 
   @Test
+  void aGltfMaterialFillsEveryTextureSlotOfAPhysicallyBasedMaterial() {
+    String image = base64(TestGltf.png(2, 2, 0xFF808080)).replace("application/octet-stream", "image/png");
+    String json = TestGltf.triangle().replace("\"attributes\":{\"POSITION\":0}",
+        "\"attributes\":{\"POSITION\":0},\"material\":0")
+        .replace("\"accessors\"", "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicRoughnessTexture\":"
+            + "{\"index\":1}},\"normalTexture\":{\"index\":2,\"scale\":0.5},\"occlusionTexture\":{\"index\":3,"
+            + "\"strength\":2},\"emissiveTexture\":{\"index\":4},\"extensions\":{\"KHR_materials_emissive_strength\":"
+            + "{\"emissiveStrength\":3}}}],\"textures\":[{\"source\":0},{\"source\":0,\"sampler\":0},"
+            + "{\"source\":0},{\"source\":0},{\"source\":0}],\"samplers\":[{\"magFilter\":9728,\"wrapS\":33071}],"
+            + "\"images\":[{\"uri\":\"" + image + "\"}],\"accessors\"");
+    FlixelModelData data = write("models/helmet.gltf", json);
+    FlixelMaterial material = data.getMaterial(0);
+    assertSame(FlixelShader3d.pbr(), material.getShader());
+    assertNull(material.getTexture(), "the file gives no base color texture");
+    for (FlixelMaterial.TextureSlot slot : FlixelMaterial.TextureSlot.values()) {
+      if (slot != FlixelMaterial.TextureSlot.BASE_COLOR) {
+        assertNotNull(material.getTexture(slot), slot.name());
+      }
+    }
+    assertEquals(FlixelMaterial.TextureFilter.NEAREST, material.getFilter(), "the first texture's sampler is used");
+    assertEquals(FlixelMaterial.TextureWrap.CLAMP, material.getWrapU());
+    assertEquals(0.5f, material.getNormalScale());
+    assertEquals(1f, material.getOcclusionStrength(), "the strength is kept between 0 and 1");
+    assertEquals(3f, material.getEmissiveStrength());
+    assertTrue(data.getPrimitive(0).hasTangents(), "a normal map without tangents gets computed ones");
+    data.destroy();
+  }
+
+  @Test
   void imagesInTheFileAndNextToItBecomeTextures() {
     byte[] png = TestGltf.png(2, 2, 0xFF336699);
     TestGltf.write(folder, "models/textures/wood.png", png);

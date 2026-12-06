@@ -38,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 /**
  * Reads a glTF 2.0 file ({@code .gltf} or {@code .glb}) into plain arrays, without touching the GPU.
@@ -48,9 +49,16 @@ import java.nio.charset.StandardCharsets;
  *
  * <p>What is read: buffers (the GLB binary chunk, external files and base64 {@code data:} URIs), buffer views with a
  * stride, accessors of every component type (normalized or not), mesh primitives (triangles, triangle strips and
- * triangle fans; points and lines are skipped with a warning), the {@code POSITION}, {@code NORMAL} and
- * {@code TEXCOORD_n} attributes, indices, materials (base color, base color texture, metallic, roughness, emissive,
- * alpha mode, double-sided), textures with their samplers, images, nodes and the default scene. Skins, animations,
+ * triangle fans; points and lines are skipped with a warning), the {@code POSITION}, {@code NORMAL},
+ * {@code TEXCOORD_n} and {@code TANGENT} attributes, indices, materials (base color, metallic, roughness, emissive
+ * with {@code KHR_materials_emissive_strength}, alpha mode, double-sided, and the base color, metallic-roughness,
+ * normal, occlusion and emissive textures with their scale and strength), textures with their samplers, images, nodes
+ * and the default scene. A primitive whose material has a normal map but no {@code TANGENT} attribute gets tangents
+ * computed with {@link FlixelMesh#computeTangents(float[], int[])}, as the specification asks.
+ *
+ * <p>Meshes have one set of texture coordinates, so every texture of a material is read with the coordinates (and
+ * {@code KHR_texture_transform}) of its first texture, in the order base color, metallic-roughness, normal, occlusion,
+ * emissive. A texture that asks for other coordinates or another transform logs a warning. Skins, animations,
  * morph targets and cameras are ignored but do not stop the file from loading.
  */
 @SuppressWarnings("jlint:hot-path-allocation")
@@ -81,7 +89,7 @@ final class FlixelGltf {
   private static final int WRAP_MIRROR = 33648;
 
   private static final String[] SUPPORTED_EXTENSIONS = {
-      "KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform",
+      "KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_mesh_quantization", "KHR_texture_transform",
   };
 
   final String path;
@@ -458,21 +466,30 @@ final class FlixelGltf {
       float[] color = { 1f, 1f, 1f, 1f };
       float metallic = 1f;
       float roughness = 1f;
-      int texture = -1;
-      int texCoord = 0;
-      float[] uvTransform = null;
+      // The textures in the order of FlixelMaterial.TextureSlot.
+      FlixelGltf.TextureInfo[] slots = new FlixelGltf.TextureInfo[FlixelMaterial.SLOT_COUNT];
       FlixelJsonValue pbr = material.get("pbrMetallicRoughness");
       if (pbr != null) {
         object(pbr, what + " pbrMetallicRoughness");
         floats(pbr, "baseColorFactor", color, what);
         metallic = pbr.getFloat("metallicFactor", 1f);
         roughness = pbr.getFloat("roughnessFactor", 1f);
-        FlixelJsonValue info = pbr.get("baseColorTexture");
-        if (info != null) {
-          object(info, what + " baseColorTexture");
-          texture = index(info, "index", textures.length, what + " baseColorTexture");
-          texCoord = info.getInt("texCoord", 0);
-          uvTransform = readUvTransform(info, what);
+        slots[0] = readTextureInfo(pbr, "baseColorTexture", null, 1f, what);
+        slots[1] = readTextureInfo(pbr, "metallicRoughnessTexture", null, 1f, what);
+      }
+      slots[2] = readTextureInfo(material, "normalTexture", "scale", 1f, what);
+      slots[3] = readTextureInfo(material, "occlusionTexture", "strength", 1f, what);
+      slots[4] = readTextureInfo(material, "emissiveTexture", null, 1f, what);
+      FlixelGltf.TextureInfo first = null;
+      for (FlixelGltf.TextureInfo slot : slots) {
+        if (slot == null) {
+          continue;
+        }
+        if (first == null) {
+          first = slot;
+        } else if (slot.texCoord() != first.texCoord() || !Arrays.equals(slot.uvTransform(), first.uvTransform())) {
+          warn(what + " " + slot.name() + " uses other texture coordinates or another transform than its "
+              + first.name() + ", so it is drawn with those of the " + first.name() + ".");
         }
       }
       float[] emissive = { 0f, 0f, 0f };
@@ -486,11 +503,49 @@ final class FlixelGltf {
       };
       FlixelJsonValue extensions = material.get("extensions");
       boolean unlit = extensions != null && extensions.has("KHR_materials_unlit");
-      out[i] = new FlixelGltf.Material(material.getString("name", null), color, texture, texCoord, uvTransform,
-          metallic, roughness, emissive, alphaMode, material.getFloat("alphaCutoff", 0.5f),
+      float emissiveStrength = 1f;
+      FlixelJsonValue strength = extensions != null ? extensions.get("KHR_materials_emissive_strength") : null;
+      if (strength != null) {
+        emissiveStrength = object(strength, what + " KHR_materials_emissive_strength").getFloat("emissiveStrength", 1f);
+        if (!(emissiveStrength >= 0f) || Float.isInfinite(emissiveStrength)) {
+          throw fail(what + " has an emissiveStrength of " + emissiveStrength + ", which must be 0 or more.");
+        }
+      }
+      int[] textureIndices = new int[FlixelMaterial.SLOT_COUNT];
+      for (int s = 0; s < textureIndices.length; s++) {
+        textureIndices[s] = slots[s] != null ? slots[s].index() : -1;
+      }
+      out[i] = new FlixelGltf.Material(material.getString("name", null), color, textureIndices,
+          first != null ? first.texCoord() : 0, first != null ? first.uvTransform() : null, metallic, roughness,
+          emissive, emissiveStrength, slots[2] != null ? slots[2].value() : 1f,
+          slots[3] != null ? slots[3].value() : 1f, alphaMode, material.getFloat("alphaCutoff", 0.5f),
           material.getBool("doubleSided", false), unlit);
     }
     return out;
+  }
+
+  // Reads one textureInfo object of a material (its index, texCoord, transform and scale or strength), or null.
+  private FlixelGltf.@Nullable TextureInfo readTextureInfo(FlixelJsonValue parent, String name,
+      @Nullable String valueName, float defaultValue, String material) {
+    FlixelJsonValue info = parent.get(name);
+    if (info == null) {
+      return null;
+    }
+    String what = material + " " + name;
+    object(info, what);
+    int index = index(info, "index", textures.length, what);
+    if (index < 0) {
+      throw fail(what + " has no texture index.");
+    }
+    int texCoord = info.getInt("texCoord", 0);
+    if (texCoord < 0) {
+      throw fail(what + " has a negative texCoord " + texCoord + ".");
+    }
+    float value = valueName != null ? info.getFloat(valueName, defaultValue) : defaultValue;
+    if (Float.isNaN(value) || Float.isInfinite(value)) {
+      throw fail(what + " has a " + valueName + " that is not a finite number.");
+    }
+    return new FlixelGltf.TextureInfo(name, index, texCoord, readUvTransform(info, material), value);
   }
 
   // Reads KHR_texture_transform into a 2x3 matrix (u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5), or null.
@@ -548,7 +603,7 @@ final class FlixelGltf {
     if (mode < MODE_TRIANGLES) {
       warn(what + " draws " + (mode == MODE_POINTS ? "points" : "lines") + ", which are not supported, so it is "
           + "skipped.");
-      return new FlixelGltf.Primitive(new float[0], new int[0], material);
+      return new FlixelGltf.Primitive(new float[0], new int[0], null, material);
     }
     if (mode > MODE_TRIANGLE_FAN) {
       throw fail(what + " has an unknown mode " + mode + ".");
@@ -556,7 +611,7 @@ final class FlixelGltf {
     int positions = index(attributes, "POSITION", accessors.length, what);
     if (positions < 0) {
       warn(what + " has no POSITION attribute, so it is skipped.");
-      return new FlixelGltf.Primitive(new float[0], new int[0], material);
+      return new FlixelGltf.Primitive(new float[0], new int[0], null, material);
     }
     FlixelGltf.Accessor position = accessor(positions);
     expect(position, 3, what + " POSITION");
@@ -591,7 +646,7 @@ final class FlixelGltf {
           vertices[at + 1] = m[1] * u + m[3] * t + m[5];
         }
       }
-    } else if (material >= 0 && materials[material].texture >= 0) {
+    } else if (material >= 0 && materials[material].hasTextures()) {
       warn(what + " has no " + uvName + " attribute for its texture, so every vertex uses the top-left pixel.");
     }
 
@@ -606,10 +661,25 @@ final class FlixelGltf {
       }
     }
     indices = toTriangles(indices, mode, what);
+    boolean normalMap = material >= 0 && materials[material].textures()[2] >= 0;
     if (normals < 0) {
-      return flatNormals(vertices, indices, material);
+      // The specification asks for flat normals here, and for the file's tangents to be ignored.
+      FlixelGltf.Primitive flat = flatNormals(vertices, indices, material);
+      return !normalMap ? flat : new FlixelGltf.Primitive(flat.vertices(), flat.indices(),
+          FlixelMesh.computeTangents(flat.vertices(), flat.indices()), material);
     }
-    return new FlixelGltf.Primitive(vertices, indices, material);
+    float[] tangents = null;
+    int tangentAccessor = index(attributes, "TANGENT", accessors.length, what);
+    if (tangentAccessor >= 0) {
+      FlixelGltf.Accessor tangent = accessor(tangentAccessor);
+      expect(tangent, 4, what + " TANGENT");
+      sameCount(tangent, vertexCount, what + " TANGENT");
+      tangents = new float[vertexCount * FlixelMesh.FLOATS_PER_TANGENT];
+      readInto(tangent, tangents, FlixelMesh.FLOATS_PER_TANGENT);
+    } else if (normalMap) {
+      tangents = FlixelMesh.computeTangents(vertices, indices);
+    }
+    return new FlixelGltf.Primitive(vertices, indices, tangents, material);
   }
 
   private int[] toTriangles(int[] indices, int mode, String what) {
@@ -676,7 +746,7 @@ final class FlixelGltf {
         outIndices[t + corner] = t + corner;
       }
     }
-    return new FlixelGltf.Primitive(out, outIndices, material);
+    return new FlixelGltf.Primitive(out, outIndices, null, material);
   }
 
   private FlixelGltf.Node[] readNodes() {
@@ -944,8 +1014,16 @@ final class FlixelGltf {
 
   // Copies an accessor's values into the interleaved vertex array, starting at the given float of each vertex.
   private static void read(FlixelGltf.Accessor accessor, float[] vertices, int first) {
+    readInto(accessor, vertices, first, FlixelMesh.FLOATS_PER_VERTEX);
+  }
+
+  // Copies an accessor into an array with the given number of floats per element, at the start of each element.
+  private static void readInto(FlixelGltf.Accessor accessor, float[] out, int stride) {
+    readInto(accessor, out, 0, stride);
+  }
+
+  private static void readInto(FlixelGltf.Accessor accessor, float[] vertices, int first, int stride) {
     int size = componentSize(accessor.type);
-    int stride = FlixelMesh.FLOATS_PER_VERTEX;
     for (int v = 0; v < accessor.count; v++) {
       int at = accessor.offset + v * accessor.stride;
       for (int c = 0; c < accessor.components; c++) {
@@ -1129,24 +1207,49 @@ final class FlixelGltf {
   record Mesh(@Nullable String name, int first, int count) {
   }
 
-  /** One primitive, already in the extension's vertex layout, with its material index or -1. */
-  record Primitive(float[] vertices, int[] indices, int material) {
+  /** One primitive, already in the extension's vertex layout, with its tangents or null and its material or -1. */
+  record Primitive(float[] vertices, int[] indices, float @Nullable [] tangents, int material) {
   }
 
-  /** A material as the file describes it. Colors are still in linear light. */
+  /**
+   * A material as the file describes it. Colors are still in linear light. The texture indices follow
+   * {@link FlixelMaterial.TextureSlot} (-1 for none), and texCoord and uvTransform are those of the first texture.
+   */
   record Material(
       @Nullable String name,
       float[] color,
-      int texture,
+      int[] textures,
       int texCoord,
       float @Nullable [] uvTransform,
       float metallic,
       float roughness,
       float[] emissive,
+      float emissiveStrength,
+      float normalScale,
+      float occlusionStrength,
       AlphaMode alphaMode,
       float alphaCutoff,
       boolean doubleSided,
       boolean unlit) {
+
+    /** Returns the base color texture index, or -1. */
+    int texture() {
+      return textures[0];
+    }
+
+    /** Returns whether the material has any texture. */
+    boolean hasTextures() {
+      for (int texture : textures) {
+        if (texture >= 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  /** One texture of a material: its slot name, texture index, texture coordinate set, transform, and scale or strength. */
+  record TextureInfo(String name, int index, int texCoord, float @Nullable [] uvTransform, float value) {
   }
 
   /** A texture: which image it shows and how it is sampled. */
