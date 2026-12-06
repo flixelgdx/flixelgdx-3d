@@ -30,6 +30,7 @@ import org.flixelgdx.g3d.math.FlixelMatrix3d;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
 import org.flixelgdx.g3d.math.FlixelVector3;
 import org.flixelgdx.g3d.physics.FlixelDirectionFlags3d;
+import org.flixelgdx.g3d.physics.FlixelPhysics3d;
 import org.flixelgdx.math.FlixelMath;
 import org.flixelgdx.math.FlixelMatrix;
 import org.jetbrains.annotations.NotNull;
@@ -105,7 +106,7 @@ import org.jetbrains.annotations.Nullable;
  * {@link #setMass(float) mass} decides who wins when two bouncy objects meet, and
  * {@link #setAllowCollisions(int) allowed sides} make, for example, one-way platforms. After a collision,
  * {@link #isTouching(int)} and {@link #justTouched(int)} say which sides touch something, using the flags of
- * {@link FlixelDirectionFlags3d}. The touching flags are cleared at the end of every {@link #update(float)}, so check
+ * {@link FlixelDirectionFlags3d}. {@link FlixelPhysics3d} holds the overlap and collide checks. The touching flags are cleared at the end of every {@link #update(float)}, so check
  * them after colliding and before the next update.
  *
  * <p>This class is not thread safe. Its scratch math objects are shared by every instance, which is fine because the
@@ -118,6 +119,17 @@ public class FlixelObject3d extends FlixelBasic3d {
    * {@code 10000} disables the limit.
    */
   public static final float UNLIMITED_VELOCITY = 10000f;
+
+  /**
+   * How deep, in meters, two objects may sink into each other beyond the distance they moved this frame before
+   * {@link #separate(FlixelObject3d, FlixelObject3d)} gives up on them. It plays the part of the 2D
+   * {@link FlixelObject#SEPARATE_BIAS}, in meters instead of pixels.
+   */
+  public static final float SEPARATE_BIAS = 0.1f;
+
+  private static final int AXIS_X = 0;
+  private static final int AXIS_Y = 1;
+  private static final int AXIS_Z = 2;
 
   private static final FlixelMatrix SCRATCH_MATRIX = new FlixelMatrix();
   private static final FlixelQuaternion SCRATCH_QUATERNION = new FlixelQuaternion();
@@ -502,13 +514,14 @@ public class FlixelObject3d extends FlixelBasic3d {
   /**
    * Checks whether this object's hitbox overlaps another object's hitbox.
    *
-   * <p>Boxes that only touch (share a side) do not overlap, like in 2D. Objects that do not exist never overlap.
+   * <p>Boxes that only touch (share a side) do not overlap, like in 2D. Objects that do not exist, and objects with
+   * an empty hitbox, never overlap.
    *
    * @param other The other object, or {@code null}.
    * @return {@code true} if both objects exist and their hitboxes overlap.
    */
   public boolean overlaps(@Nullable FlixelObject3d other) {
-    if (other == null || !exists || !other.exists) {
+    if (other == null || !exists || !other.exists || isHitboxEmpty() || other.isHitboxEmpty()) {
       return false;
     }
     return Math.abs(x + offsetX - other.x - other.offsetX) * 2f < width + other.width
@@ -533,8 +546,8 @@ public class FlixelObject3d extends FlixelBasic3d {
   /**
    * Returns whether this object touched something on any of the given sides since the last update.
    *
-   * <p>The flags are set by collisions (see {@link FlixelDirectionFlags3d} and the collide functions) and cleared at
-   * the end of every {@link #update(float)}.
+   * <p>The flags are set by {@link FlixelPhysics3d#collide(IFlixelBasic3d, IFlixelBasic3d)} and cleared at the end
+   * of every {@link #update(float)}.
    *
    * @param direction One or more {@link FlixelDirectionFlags3d} flags combined with {@code |}.
    * @return {@code true} when any of those sides is touching something.
@@ -552,6 +565,269 @@ public class FlixelObject3d extends FlixelBasic3d {
    */
   public boolean justTouched(int direction) {
     return (touching & direction) != 0 && (wasTouching & direction) == 0;
+  }
+
+  /**
+   * Pushes two overlapping objects apart and changes their velocities, like {@link FlixelObject#separate}: first on
+   * the x axis, then on the y axis, then on the z axis.
+   *
+   * <p>Each axis is handled on its own, the way the 2D framework handles x and y. On one axis, the objects only count
+   * as hitting each other when they overlap after moving on that axis while still standing where they were at the
+   * start of the frame on the other two axes. So an object only collides on the axes it actually moved along, which
+   * in practice is the side it came in from, the side with the smallest overlap. A ball that falls onto a floor
+   * while rolling sideways is pushed up, not sideways. The order x, y, z only matters for objects that came in
+   * diagonally, past an edge.
+   *
+   * <p>On each axis where they hit:
+   *
+   * <ul>
+   *   <li>Two {@link #isImmovable() immovable} objects are left alone.</li>
+   *   <li>An object hitting an immovable one is pushed out, and its velocity on that axis becomes the immovable
+   *       object's velocity minus its own times its {@link #getElasticity() elasticity}: a ball with an elasticity of
+   *       {@code 0.5} that falls on the floor at 4 meters per second bounces up at 2.</li>
+   *   <li>Two movable objects are each pushed half of the way. Without elasticity they leave with the average of
+   *       their velocities, like two lumps of clay. With elasticity (the average of the two), they bounce like
+   *       billiard balls with their {@link #getMass() masses}, and the speed they keep is scaled by it.</li>
+   * </ul>
+   *
+   * <p>The sides that hit are added to both objects' touching flags, for example {@link FlixelDirectionFlags3d#DOWN}
+   * on a ball landing on a floor and {@link FlixelDirectionFlags3d#UP} on the floor. A side that is not in an object's
+   * {@link #getAllowCollisions() allowed sides} does not collide. Objects that sank deeper than they moved this
+   * frame plus {@link #SEPARATE_BIAS} are not separated on that axis, which avoids teleporting objects that were
+   * placed inside each other.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @return {@code true} if the objects were separated on at least one axis.
+   */
+  public static boolean separate(@NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2) {
+    boolean separatedX = separateX(object1, object2);
+    boolean separatedY = separateY(object1, object2);
+    boolean separatedZ = separateZ(object1, object2);
+    return separatedX || separatedY || separatedZ;
+  }
+
+  /**
+   * Separates two objects on the x axis only. See {@link #separate(FlixelObject3d, FlixelObject3d)}.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @return {@code true} if the objects hit each other on the x axis and were separated.
+   */
+  public static boolean separateX(@NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2) {
+    return separateAxis(object1, object2, AXIS_X);
+  }
+
+  /**
+   * Separates two objects on the y axis only. See {@link #separate(FlixelObject3d, FlixelObject3d)}.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @return {@code true} if the objects hit each other on the y axis and were separated.
+   */
+  public static boolean separateY(@NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2) {
+    return separateAxis(object1, object2, AXIS_Y);
+  }
+
+  /**
+   * Separates two objects on the z axis only. See {@link #separate(FlixelObject3d, FlixelObject3d)}.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @return {@code true} if the objects hit each other on the z axis and were separated.
+   */
+  public static boolean separateZ(@NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2) {
+    return separateAxis(object1, object2, AXIS_Z);
+  }
+
+  /**
+   * Works out how deep two objects hit each other on the x axis this frame, and adds the sides that hit to their
+   * touching flags. See {@link #separate(FlixelObject3d, FlixelObject3d)} for when two objects hit.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @param checkMaxOverlap Whether to ignore overlaps deeper than the distance both moved plus
+   *     {@link #SEPARATE_BIAS}.
+   * @return The overlap in meters: positive when {@code object1} moved into {@code object2} toward {@code +x},
+   *     negative toward {@code -x}, and {@code 0} when they did not hit or a side that hit may not collide.
+   */
+  public static float computeOverlapX(
+      @NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2, boolean checkMaxOverlap) {
+    return computeOverlap(object1, object2, AXIS_X, checkMaxOverlap);
+  }
+
+  /**
+   * Works out how deep two objects hit each other on the y axis this frame, and adds the sides that hit to their
+   * touching flags. See {@link #computeOverlapX(FlixelObject3d, FlixelObject3d, boolean)}.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @param checkMaxOverlap Whether to ignore overlaps deeper than the distance both moved plus
+   *     {@link #SEPARATE_BIAS}.
+   * @return The overlap in meters: positive when {@code object1} moved into {@code object2} toward {@code +y} (up),
+   *     negative toward {@code -y}, and {@code 0} when they did not hit or a side that hit may not collide.
+   */
+  public static float computeOverlapY(
+      @NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2, boolean checkMaxOverlap) {
+    return computeOverlap(object1, object2, AXIS_Y, checkMaxOverlap);
+  }
+
+  /**
+   * Works out how deep two objects hit each other on the z axis this frame, and adds the sides that hit to their
+   * touching flags. See {@link #computeOverlapX(FlixelObject3d, FlixelObject3d, boolean)}.
+   *
+   * @param object1 The first object.
+   * @param object2 The second object.
+   * @param checkMaxOverlap Whether to ignore overlaps deeper than the distance both moved plus
+   *     {@link #SEPARATE_BIAS}.
+   * @return The overlap in meters: positive when {@code object1} moved into {@code object2} toward {@code +z},
+   *     negative toward {@code -z}, and {@code 0} when they did not hit or a side that hit may not collide.
+   */
+  public static float computeOverlapZ(
+      @NotNull FlixelObject3d object1, @NotNull FlixelObject3d object2, boolean checkMaxOverlap) {
+    return computeOverlap(object1, object2, AXIS_Z, checkMaxOverlap);
+  }
+
+  private static boolean separateAxis(FlixelObject3d object1, FlixelObject3d object2, int axis) {
+    boolean immovable1 = object1.immovable;
+    boolean immovable2 = object2.immovable;
+    if (immovable1 && immovable2) {
+      return false;
+    }
+    float overlap = computeOverlap(object1, object2, axis, true);
+    if (overlap == 0f) {
+      return false;
+    }
+    float v1 = object1.velocityOn(axis);
+    float v2 = object2.velocityOn(axis);
+    if (!immovable1 && !immovable2) {
+      overlap *= 0.5f;
+      object1.moveOn(axis, -overlap);
+      object2.moveOn(axis, overlap);
+      float averageElasticity = (object1.elasticity + object2.elasticity) * 0.5f;
+      if (averageElasticity > 0f) {
+        float m1 = object1.mass;
+        float m2 = object2.mass;
+        float total = m1 + m2;
+        object1.setVelocityOn(axis, ((m1 - m2) * v1 + 2f * m2 * v2) / total * averageElasticity);
+        object2.setVelocityOn(axis, ((m2 - m1) * v2 + 2f * m1 * v1) / total * averageElasticity);
+      } else {
+        float average = (v1 + v2) * 0.5f;
+        object1.setVelocityOn(axis, average);
+        object2.setVelocityOn(axis, average);
+      }
+    } else if (immovable1) {
+      object2.moveOn(axis, overlap);
+      object2.setVelocityOn(axis, v1 - v2 * object2.elasticity);
+    } else {
+      object1.moveOn(axis, -overlap);
+      object1.setVelocityOn(axis, v2 - v1 * object1.elasticity);
+    }
+    return true;
+  }
+
+  private static float computeOverlap(FlixelObject3d object1, FlixelObject3d object2, int axis, boolean checkMax) {
+    float delta1 = object1.positionOn(axis) - object1.lastOn(axis);
+    float delta2 = object2.positionOn(axis) - object2.lastOn(axis);
+    if (delta1 == delta2) {
+      return 0f;
+    }
+    // The boxes are swept along this axis over the frame's movement, and stand where they started on the others.
+    for (int k = AXIS_X; k <= AXIS_Z; k++) {
+      float min1 = object1.boxMinOn(k, k == axis ? object1.positionOn(k) : object1.lastOn(k));
+      float max1 = min1 + object1.sizeOn(k);
+      float min2 = object2.boxMinOn(k, k == axis ? object2.positionOn(k) : object2.lastOn(k));
+      float max2 = min2 + object2.sizeOn(k);
+      if (k == axis) {
+        min1 -= Math.max(delta1, 0f);
+        max1 -= Math.min(delta1, 0f);
+        min2 -= Math.max(delta2, 0f);
+        max2 -= Math.min(delta2, 0f);
+      }
+      if (max1 <= min2 || min1 >= max2) {
+        return 0f;
+      }
+    }
+    float maxOverlap = Math.abs(delta1) + Math.abs(delta2) + SEPARATE_BIAS;
+    float min1 = object1.boxMinOn(axis, object1.positionOn(axis));
+    float min2 = object2.boxMinOn(axis, object2.positionOn(axis));
+    int positive = positiveSide(axis);
+    int negative = negativeSide(axis);
+    float overlap;
+    if (delta1 > delta2) {
+      overlap = min1 + object1.sizeOn(axis) - min2;
+      if (checkMax && overlap > maxOverlap) {
+        return 0f;
+      }
+      if ((object1.allowCollisions & positive) == 0 || (object2.allowCollisions & negative) == 0) {
+        return 0f;
+      }
+      object1.touching |= positive;
+      object2.touching |= negative;
+    } else {
+      overlap = min1 - min2 - object2.sizeOn(axis);
+      if (checkMax && -overlap > maxOverlap) {
+        return 0f;
+      }
+      if ((object1.allowCollisions & negative) == 0 || (object2.allowCollisions & positive) == 0) {
+        return 0f;
+      }
+      object1.touching |= negative;
+      object2.touching |= positive;
+    }
+    return overlap;
+  }
+
+  private static int positiveSide(int axis) {
+    return axis == AXIS_X ? FlixelDirectionFlags3d.RIGHT
+        : axis == AXIS_Y ? FlixelDirectionFlags3d.UP : FlixelDirectionFlags3d.FRONT;
+  }
+
+  private static int negativeSide(int axis) {
+    return axis == AXIS_X ? FlixelDirectionFlags3d.LEFT
+        : axis == AXIS_Y ? FlixelDirectionFlags3d.DOWN : FlixelDirectionFlags3d.BACK;
+  }
+
+  private float positionOn(int axis) {
+    return axis == AXIS_X ? x : axis == AXIS_Y ? y : z;
+  }
+
+  private float lastOn(int axis) {
+    return axis == AXIS_X ? lastX : axis == AXIS_Y ? lastY : lastZ;
+  }
+
+  private float sizeOn(int axis) {
+    return axis == AXIS_X ? width : axis == AXIS_Y ? height : depth;
+  }
+
+  // The smallest coordinate of the hitbox on one axis, with the object's position on that axis at the given value.
+  private float boxMinOn(int axis, float position) {
+    return axis == AXIS_X ? position + offsetX - width * 0.5f
+        : axis == AXIS_Y ? position + offsetY - height * 0.5f : position + offsetZ - depth * 0.5f;
+  }
+
+  private float velocityOn(int axis) {
+    return axis == AXIS_X ? velocityX : axis == AXIS_Y ? velocityY : velocityZ;
+  }
+
+  private void setVelocityOn(int axis, float velocity) {
+    if (axis == AXIS_X) {
+      velocityX = velocity;
+    } else if (axis == AXIS_Y) {
+      velocityY = velocity;
+    } else {
+      velocityZ = velocity;
+    }
+  }
+
+  private void moveOn(int axis, float amount) {
+    if (axis == AXIS_X) {
+      setPosition(x + amount, y, z);
+    } else if (axis == AXIS_Y) {
+      setPosition(x, y + amount, z);
+    } else {
+      setPosition(x, y, z + amount);
+    }
   }
 
   /**
