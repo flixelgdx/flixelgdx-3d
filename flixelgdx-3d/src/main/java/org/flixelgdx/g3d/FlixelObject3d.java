@@ -200,6 +200,7 @@ public class FlixelObject3d extends FlixelBasic3d {
 
   private boolean localDirty = true;
   private boolean worldDirty = true;
+  private boolean worldMirrored;
   private boolean anglesStale;
 
   /** Creates an object at the origin with no rotation and a scale of 1. */
@@ -954,9 +955,27 @@ public class FlixelObject3d extends FlixelBasic3d {
   public @NotNull FlixelMatrix getWorldMatrix() {
     if (worldDirty) {
       rebuildWorldMatrix(worldMatrix);
+      // Measured here, once per rebuild, so drawing never has to work it out again.
+      worldMirrored = FlixelMatrix3d.determinant(worldMatrix) < 0f;
       worldDirty = false;
     }
     return worldMatrix;
+  }
+
+  /**
+   * Returns whether the world matrix mirrors this object, like a reflection: an odd number of negative scales, on
+   * this object and its parents together, turn it inside out.
+   *
+   * <p>The renderer needs to know, because a mirrored mesh's front faces wind the other way around (see
+   * {@link FlixelRenderer3d#drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean)}). It is worked out from the
+   * sign of the world matrix's determinant only when the world matrix is rebuilt, which this method does first if
+   * something changed.
+   *
+   * @return {@code true} when the world matrix has a negative determinant.
+   */
+  public boolean isWorldMirrored() {
+    getWorldMatrix();
+    return worldMirrored;
   }
 
   /**

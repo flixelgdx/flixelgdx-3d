@@ -392,4 +392,23 @@ class FlixelObject3dTest {
     assertFalse(o.exists);
     assertTrue(worldPos(child).isEqual(new FlixelVector3(1f, 0f, 0f)));
   }
+
+  @Test
+  void anOddNumberOfNegativeScalesMirrorsTheWorldMatrix() {
+    FlixelObject3d parent = new FlixelObject3d();
+    FlixelObject3d child = new FlixelObject3d(1f, 2f, 3f);
+    parent.addChild(child);
+    assertFalse(child.isWorldMirrored());
+    child.setScale(-1f, 1f, 1f);
+    assertTrue(child.isWorldDirty());
+    assertTrue(child.isWorldMirrored());
+    assertFalse(child.isWorldDirty(), "asking rebuilds the world matrix first");
+    parent.setScale(1f, -2f, 1f);
+    assertFalse(child.isWorldMirrored(), "the parent's flip cancels the child's");
+    assertTrue(parent.isWorldMirrored());
+    parent.rotate(0f, 1f, 0f, 90f).setPosition(4f, 0f, 0f);
+    assertFalse(child.isWorldMirrored(), "turning and moving never mirror");
+    child.setScale(1f);
+    assertTrue(child.isWorldMirrored());
+  }
 }

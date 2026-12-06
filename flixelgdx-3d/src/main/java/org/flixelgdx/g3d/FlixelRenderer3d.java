@@ -206,6 +206,7 @@ public final class FlixelRenderer3d {
   private FlixelMatrix[] blendWorlds = newMatrices(new FlixelMatrix[INITIAL_BLENDED], 0);
   private float[] blendDistances = new float[INITIAL_BLENDED];
   private int[] blendOrder = new int[INITIAL_BLENDED];
+  private boolean[] blendMirrored = new boolean[INITIAL_BLENDED];
   private float eyeX;
   private float eyeY;
   private float eyeZ;
@@ -264,12 +265,40 @@ public final class FlixelRenderer3d {
    * until every child of the scene has drawn, then all of them are drawn from the farthest to the nearest (measured
    * from the camera to the center of their box in the world), so each one blends with what is behind it.
    *
+   * <p>This version works out from {@code world} whether it mirrors the mesh (see
+   * {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean)}), which costs a few multiplications per call.
+   * An object that caches its world matrix should pass the answer it cached instead, as {@link FlixelModel} does.
+   *
+   * @param mesh The shape to draw.
+   * @param material How its surface looks.
+   * @param world The matrix that places the mesh in the world. It is copied, so it may be changed right after this
+   *     call.
+   */
+  public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world) {
+    drawMesh(mesh, material, world, isMirrored(world));
+  }
+
+  /**
+   * Draws a mesh with a material, placed in the world by a matrix that is already known to mirror it or not.
+   *
+   * <p>A matrix that flips the mesh inside out, like a scale of -1 on one axis (its determinant is negative), turns
+   * the counterclockwise front faces of the mesh clockwise, as a mirror image does. The renderer then treats
+   * clockwise faces as the front, so the outside of the mesh is still the side that is drawn.
+   * {@link FlixelObject3d#isWorldMirrored()} gives the answer for an object's world matrix, worked out only when that
+   * matrix is rebuilt. Everything else works like {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix)}.
+   *
+   * <pre>{@code
+   * renderer.drawMesh(mesh, paint, getWorldMatrix(), isWorldMirrored());
+   * }</pre>
+   *
    * @param mesh The shape to draw.
    * @param material How its surface looks.
    * @param world The matrix that places the mesh in the world, usually {@link FlixelObject3d#getWorldMatrix()}. It is
    *     copied, so it may be changed right after this call.
+   * @param mirrored {@code true} when {@code world} has a negative determinant.
    */
-  public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world) {
+  public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world,
+      boolean mirrored) {
     drawCount++;
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()) {
       return;
@@ -283,14 +312,14 @@ public final class FlixelRenderer3d {
       }
     }
     if (blended) {
-      keepBlended(mesh, material, world);
+      keepBlended(mesh, material, world, mirrored);
     } else {
-      record(mesh, material, world);
+      record(mesh, material, world, mirrored);
     }
   }
 
   /** Records one draw into the open pass, or only logs it when no pass is being recorded. */
-  private void record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world) {
+  private void record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored) {
     if (drawLog != null) {
       drawLog.add(material);
     }
@@ -304,7 +333,7 @@ public final class FlixelRenderer3d {
     if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
       return;
     }
-    GpuRenderPipeline pipeline = getPipeline(shader, material.isDoubleSided(), material.getAlphaMode());
+    GpuRenderPipeline pipeline = getPipeline(shader, material.isDoubleSided(), mirrored, material.getAlphaMode());
     if (pipeline == null || !prepareMaterial(material, shader)) {
       return;
     }
@@ -452,7 +481,7 @@ public final class FlixelRenderer3d {
    * Keeps a blended draw for {@link #drawBlended()}, with its world matrix copied and its distance to the camera
    * measured from the center of {@link #worldBox}, which holds the mesh's box in the world.
    */
-  private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world) {
+  private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored) {
     if (blendCount == blendMeshes.length) {
       int size = blendCount * 2;
       blendMeshes = Arrays.copyOf(blendMeshes, size);
@@ -460,6 +489,7 @@ public final class FlixelRenderer3d {
       blendWorlds = newMatrices(Arrays.copyOf(blendWorlds, size), blendCount);
       blendDistances = Arrays.copyOf(blendDistances, size);
       blendOrder = Arrays.copyOf(blendOrder, size);
+      blendMirrored = Arrays.copyOf(blendMirrored, size);
     }
     float distance = 0f;
     if (!worldBox.isEmpty()) {
@@ -473,6 +503,7 @@ public final class FlixelRenderer3d {
     blendMaterials[i] = material;
     blendWorlds[i].set(world);
     blendDistances[i] = distance;
+    blendMirrored[i] = mirrored;
   }
 
   /**
@@ -495,7 +526,7 @@ public final class FlixelRenderer3d {
     }
     for (int i = 0; i < count; i++) {
       int at = order[i];
-      record(blendMeshes[at], blendMaterials[at], blendWorlds[at]);
+      record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at]);
     }
   }
 
@@ -536,8 +567,8 @@ public final class FlixelRenderer3d {
    */
   void forget(@NotNull FlixelShader3d shader) {
     for (FlixelMaterial.AlphaMode mode : ALPHA_MODES) {
-      for (int flags = 0; flags < 2; flags++) {
-        GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, flags == 1, mode));
+      for (int flags = 0; flags < 4; flags++) {
+        GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, (flags & 1) != 0, (flags & 2) != 0, mode));
         if (removed != null) {
           removed.release();
         }
@@ -709,7 +740,7 @@ public final class FlixelRenderer3d {
     shader.pipelineLayout = device.createPipelineLayout(pipelineLayoutDescriptor);
     shader.generation = generation;
     builtShaders.add(shader);
-    GpuRenderPipeline first = getPipeline(shader, false, FlixelMaterial.AlphaMode.OPAQUE);
+    GpuRenderPipeline first = getPipeline(shader, false, false, FlixelMaterial.AlphaMode.OPAQUE);
     device.popErrorScope(GpuCallbackMode.ALLOW_SPONTANEOUS, (status, type, message) -> {
       if (status == GpuPopErrorScopeStatus.SUCCESS && type != null && type != GpuErrorType.NO_ERROR) {
         shader.fail("the GPU rejected it: " + message);
@@ -719,8 +750,9 @@ public final class FlixelRenderer3d {
   }
 
   @Nullable
-  private GpuRenderPipeline getPipeline(FlixelShader3d shader, boolean doubleSided, FlixelMaterial.AlphaMode mode) {
-    long key = pipelineKey(shader, doubleSided, mode);
+  private GpuRenderPipeline getPipeline(FlixelShader3d shader, boolean doubleSided, boolean mirrored,
+      FlixelMaterial.AlphaMode mode) {
+    long key = pipelineKey(shader, doubleSided, mirrored, mode);
     GpuRenderPipeline found = pipelines.get(key);
     if (found != null) {
       return found;
@@ -735,6 +767,7 @@ public final class FlixelRenderer3d {
     pipelineDescriptor.vertex.module = shader.module;
     pipelineDescriptor.vertex.entryPoint = shader.getVertexEntry();
     pipelineDescriptor.primitive.cullMode = doubleSided ? GpuCullMode.NONE : GpuCullMode.BACK;
+    pipelineDescriptor.primitive.frontFace = mirrored ? GpuFrontFace.CW : GpuFrontFace.CCW;
     boolean blend = mode == FlixelMaterial.AlphaMode.BLEND;
     depthState.depthWriteEnabled = writesDepth(mode) ? GpuOptionalBool.TRUE : GpuOptionalBool.FALSE;
     fragment.module = shader.module;
@@ -762,16 +795,29 @@ public final class FlixelRenderer3d {
 
   /**
    * Builds the number a pipeline is cached under: the shader, the vertex layout, the color and depth formats, the
-   * culling mode and the alpha mode (which decides the blend state and the depth write), each in its own bits.
+   * culling mode, the winding of front faces (clockwise for mirrored meshes) and the alpha mode (which decides the
+   * blend state and the depth write), each in its own bits.
    */
-  static long pipelineKey(FlixelShader3d shader, boolean doubleSided, FlixelMaterial.AlphaMode mode) {
+  static long pipelineKey(FlixelShader3d shader, boolean doubleSided, boolean mirrored, FlixelMaterial.AlphaMode mode) {
     long key = shader.getId();
     // There is one vertex layout today (id 0); its bits are kept free for the layouts of later mesh kinds.
     key = (key << 8) | 0L;
     key = (key << 8) | COLOR_FORMAT.ordinal();
     key = (key << 8) | DEPTH_FORMAT.ordinal();
     key = (key << 1) | (doubleSided ? 1L : 0L);
+    key = (key << 1) | (mirrored ? 1L : 0L);
     return (key << 2) | mode.ordinal();
+  }
+
+  /**
+   * Returns whether a matrix mirrors what it places, which is when the determinant of its rotation and scale part is
+   * negative. The translation does not change that, so only the upper-left 3x3 part is measured.
+   */
+  static boolean isMirrored(FlixelMatrix matrix) {
+    float[] m = matrix.val;
+    float determinant = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+        + m[8] * (m[1] * m[6] - m[5] * m[2]);
+    return determinant < 0f;
   }
 
   /**

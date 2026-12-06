@@ -24,6 +24,9 @@
 package org.flixelgdx.g3d;
 
 import org.flixelgdx.collections.FlixelArray;
+import org.flixelgdx.g3d.math.FlixelMatrix3d;
+import org.flixelgdx.g3d.math.FlixelQuaternion;
+import org.flixelgdx.math.FlixelMatrix;
 import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Test;
@@ -41,18 +44,44 @@ class FlixelRenderer3dTest {
   @Test
   void theAlphaModeIsPartOfThePipelineKey() {
     FlixelShader3d shader = FlixelShader3d.unlit();
-    long opaque = FlixelRenderer3d.pipelineKey(shader, false, FlixelMaterial.AlphaMode.OPAQUE);
-    long mask = FlixelRenderer3d.pipelineKey(shader, false, FlixelMaterial.AlphaMode.MASK);
-    long blend = FlixelRenderer3d.pipelineKey(shader, false, FlixelMaterial.AlphaMode.BLEND);
-    long doubleSided = FlixelRenderer3d.pipelineKey(shader, true, FlixelMaterial.AlphaMode.OPAQUE);
+    long opaque = FlixelRenderer3d.pipelineKey(shader, false, false, FlixelMaterial.AlphaMode.OPAQUE);
+    long mask = FlixelRenderer3d.pipelineKey(shader, false, false, FlixelMaterial.AlphaMode.MASK);
+    long blend = FlixelRenderer3d.pipelineKey(shader, false, false, FlixelMaterial.AlphaMode.BLEND);
+    long doubleSided = FlixelRenderer3d.pipelineKey(shader, true, false, FlixelMaterial.AlphaMode.OPAQUE);
     assertNotEquals(opaque, mask);
     assertNotEquals(opaque, blend);
     assertNotEquals(mask, blend);
     assertNotEquals(opaque, doubleSided);
     assertNotEquals(blend, doubleSided);
-    assertEquals(opaque, FlixelRenderer3d.pipelineKey(shader, false, FlixelMaterial.AlphaMode.OPAQUE));
-    assertNotEquals(opaque, FlixelRenderer3d.pipelineKey(FlixelShader3d.lit(), false,
+    assertEquals(opaque, FlixelRenderer3d.pipelineKey(shader, false, false, FlixelMaterial.AlphaMode.OPAQUE));
+    assertNotEquals(opaque, FlixelRenderer3d.pipelineKey(FlixelShader3d.lit(), false, false,
         FlixelMaterial.AlphaMode.OPAQUE), "every shader has its own pipelines");
+  }
+
+  @Test
+  void mirroredMeshesHaveTheirOwnPipelines() {
+    FlixelShader3d shader = FlixelShader3d.unlit();
+    for (FlixelMaterial.AlphaMode mode : FlixelMaterial.AlphaMode.values()) {
+      for (int flags = 0; flags < 2; flags++) {
+        boolean doubleSided = flags == 1;
+        assertNotEquals(FlixelRenderer3d.pipelineKey(shader, doubleSided, false, mode),
+            FlixelRenderer3d.pipelineKey(shader, doubleSided, true, mode), mode + ", double sided " + doubleSided);
+      }
+    }
+    assertNotEquals(FlixelRenderer3d.pipelineKey(shader, true, false, FlixelMaterial.AlphaMode.OPAQUE),
+        FlixelRenderer3d.pipelineKey(shader, false, true, FlixelMaterial.AlphaMode.OPAQUE));
+  }
+
+  @Test
+  void aMatrixWithANegativeDeterminantIsMirrored() {
+    FlixelMatrix matrix = new FlixelMatrix();
+    assertFalse(FlixelRenderer3d.isMirrored(matrix));
+    FlixelMatrix3d.compose(5f, -2f, 3f, new FlixelQuaternion().setFromEuler(30f, 45f, 10f), -1f, 2f, 1f, matrix);
+    assertTrue(FlixelRenderer3d.isMirrored(matrix));
+    FlixelMatrix3d.compose(5f, -2f, 3f, new FlixelQuaternion().setFromEuler(30f, 45f, 10f), -1f, -2f, 1f, matrix);
+    assertFalse(FlixelRenderer3d.isMirrored(matrix), "two flips turn it back");
+    FlixelMatrix3d.compose(0f, 0f, 0f, new FlixelQuaternion(), -1f, -1f, -1f, matrix);
+    assertTrue(FlixelRenderer3d.isMirrored(matrix));
   }
 
   @Test

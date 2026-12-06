@@ -176,7 +176,7 @@ public class FlixelModel extends FlixelObject3d {
     FlixelModelData shown = data;
     if (shown == null) {
       if (mesh != null && material != null) {
-        renderer.drawMesh(mesh, material, getWorldMatrix());
+        renderer.drawMesh(mesh, material, getWorldMatrix(), isWorldMirrored());
       }
       return;
     }
@@ -186,13 +186,15 @@ public class FlixelModel extends FlixelObject3d {
       if (meshIndex < 0 || !shown.isNodeInScene(i) || !isNodeShown(shown, i)) {
         continue;
       }
-      FlixelMatrix world = all[i].getWorldMatrix();
+      FlixelModelNode node = all[i];
+      FlixelMatrix world = node.getWorldMatrix();
+      boolean mirrored = node.isWorldMirrored();
       int first = shown.getMeshFirstPrimitive(meshIndex);
       int end = first + shown.getMeshPrimitiveCount(meshIndex);
       for (int p = first; p < end; p++) {
         FlixelMaterial part = partMaterials[p];
         if (part != null) {
-          renderer.drawMesh(shown.getPrimitive(p), part, world);
+          renderer.drawMesh(shown.getPrimitive(p), part, world, mirrored);
         }
       }
     }

@@ -489,4 +489,27 @@ class FlixelScene3dGpuTest {
     mesh.destroy();
     material.destroy();
   }
+
+  @Test
+  void aMirroredModelDrawsWithItsOwnPipeline() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);
+    FlixelModel model = new FlixelModel(mesh, material);
+    scene.add(model);
+    renderFrame();
+    int pipelines = renderer().getPipelineCount();
+    model.setScale(-1f, 1f, 1f);
+    assertFrameIsValid();
+    assertEquals(1, renderer().getFrameDraws());
+    assertEquals(pipelines + 1, renderer().getPipelineCount(), "a mirrored mesh winds the other way around");
+    material.setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+    assertFrameIsValid();
+    assertEquals(pipelines + 2, renderer().getPipelineCount());
+    model.setScale(1f);
+    material.setAlphaMode(FlixelMaterial.AlphaMode.OPAQUE);
+    assertFrameIsValid();
+    assertEquals(pipelines + 2, renderer().getPipelineCount(), "unmirrored again, the first pipeline is reused");
+    mesh.destroy();
+    material.destroy();
+  }
 }

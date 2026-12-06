@@ -58,7 +58,7 @@ public interface IFlixelBasic3d extends IFlixelBasic {
    * <pre>{@code
    * @Override
    * public void draw3d(FlixelRenderer3d renderer) {
-   *   renderer.drawMesh(bodyMesh, paint, getWorldMatrix());
+   *   renderer.drawMesh(bodyMesh, paint, getWorldMatrix(), isWorldMirrored());
    *   renderer.drawMesh(wheelMesh, rubber, wheelMatrix); // A matrix kept in a field and updated in update().
    * }
    * }</pre>
