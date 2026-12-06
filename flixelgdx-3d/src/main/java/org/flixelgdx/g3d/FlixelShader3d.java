@@ -1,0 +1,292 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.Flixel;
+import org.flixelgdx.backend.gpu.wgsl.FlixelWgslLayout;
+import org.flixelgdx.file.FlixelFile;
+import org.flixelgdx.graphics.FlixelUniformLayout;
+import org.flixelgdx.util.FlixelColor;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import io.github.stringdotjar.jwebgpu.GpuBindGroupLayout;
+import io.github.stringdotjar.jwebgpu.GpuPipelineLayout;
+import io.github.stringdotjar.jwebgpu.GpuShaderModule;
+
+import java.util.Objects;
+
+/**
+ * A 3D shader: one WGSL file that decides what color every pixel of a mesh gets.
+ *
+ * <p>A shader is the recipe, and a {@link FlixelMaterial} is one dish cooked from it: several materials can share
+ * one shader and still have their own color, texture and uniform values. Most games never create a shader
+ * themselves, because {@link FlixelMaterial#unlit(FlixelColor)} and {@link FlixelMaterial#lit(FlixelColor)} use
+ * the two built-in ones ({@link #unlit()} and {@link #lit()}). Load your own from a file in a {@code shaders/3d/}
+ * folder:
+ *
+ * <pre>{@code
+ * FlixelShader3d toon = FlixelShader3d.load(Flixel.files.internal("shaders/3d/toon.wgsl"));
+ * FlixelMaterial red = new FlixelMaterial(toon).setColor(FlixelColor.RED).setUniform("bands", 3f);
+ * FlixelMaterial blue = new FlixelMaterial(toon).setColor(FlixelColor.BLUE).setUniform("bands", 5f);
+ * }</pre>
+ *
+ * <p>The file follows the contract described in {@link FlixelWgsl3d}: it defines {@code fs_main}, may define
+ * {@code vs_main}, and may declare one uniform struct at {@code @group(1) @binding(0)}. The struct is laid out when
+ * the shader is created, so {@link FlixelMaterial#setUniform(String, float)} knows where each member goes. The GPU
+ * compiles the shader the first time a material that uses it is drawn. When the file breaks the contract, or the
+ * GPU rejects it, an error is logged and every material that uses it draws nothing.
+ *
+ * <p>Only the main thread may use a shader, like the rest of the renderer.
+ */
+public final class FlixelShader3d {
+
+  private static final String UNLIT_SOURCE = """
+      // The built-in unlit shader: the base color times the texture, with no lighting.
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        return flixel3d_base_color(in.uv);
+      }
+      """;
+
+  private static final String LIT_SOURCE = """
+      // The built-in lit shader: the base color times the texture, lit by the scene's ambient color and lights
+      // with Lambert's rule (a surface gets brighter the more directly it faces a light). The lighting happens in
+      // linear space, then the color is turned back into how it appears on screen.
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        let base = flixel3d_base_color(in.uv);
+        let light = flixel3d_light(in.normal, in.worldPosition);
+        return vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * light), base.a);
+      }
+      """;
+
+  private static int nextId = 1;
+  @Nullable
+  private static FlixelShader3d unlit;
+  @Nullable
+  private static FlixelShader3d lit;
+
+  @Nullable
+  GpuShaderModule module;
+  @Nullable
+  GpuBindGroupLayout shaderGroupLayout;
+  @Nullable
+  GpuPipelineLayout pipelineLayout;
+  int generation;
+
+  private final int id;
+  private final String source;
+  private final String label;
+  private final String vertexEntry;
+  private final FlixelWgslLayout layout;
+
+  private volatile boolean failed;
+  private boolean destroyed;
+
+  /**
+   * Creates a shader from WGSL text.
+   *
+   * @param source The text of the shader file, without the preamble.
+   */
+  public FlixelShader3d(@NotNull String source) {
+    this(source, "shader");
+  }
+
+  /**
+   * Creates a shader from WGSL text, with a name for log messages and GPU debugging tools.
+   *
+   * <p>When the text has no {@code fs_main}, or its uniform struct uses a type that cannot be laid out, an error is
+   * logged and the shader is created invalid ({@link #isValid()} returns {@code false}), so it draws nothing.
+   *
+   * @param source The text of the shader file, without the preamble.
+   * @param label A short name, such as the file name.
+   */
+  public FlixelShader3d(@NotNull String source, @NotNull String label) {
+    this.id = nextId++;
+    this.source = Objects.requireNonNull(source, "The shader source cannot be null.");
+    this.label = Objects.requireNonNull(label, "The shader label cannot be null.");
+    this.vertexEntry = FlixelWgsl3d.vertexEntryOf(source);
+    FlixelWgslLayout parsed = FlixelWgslLayout.EMPTY;
+    try {
+      parsed = FlixelWgslLayout.parse(source);
+    } catch (RuntimeException e) {
+      fail("its uniform struct could not be laid out: " + e.getMessage());
+    }
+    this.layout = parsed;
+    if (!FlixelWgsl3d.hasFragmentEntry(source)) {
+      fail("it has no fragment entry point named " + FlixelWgsl3d.FRAGMENT_ENTRY + ".");
+    }
+  }
+
+  /**
+   * Returns the built-in unlit shader, shared by every unlit material.
+   *
+   * <p>It shows the base color times the texture, ignoring every light, like a sticker: useful for things that
+   * glow, for user interface in 3D, and for flat, stylized looks.
+   *
+   * @return The shared unlit shader.
+   */
+  public static @NotNull FlixelShader3d unlit() {
+    if (unlit == null) {
+      unlit = new FlixelShader3d(UNLIT_SOURCE, "flixel3d unlit");
+    }
+    return unlit;
+  }
+
+  /**
+   * Returns the built-in lit shader, shared by every lit material.
+   *
+   * <p>It shows the base color times the texture, lit by the scene's ambient color and its lights with Lambert's
+   * rule: a surface is brightest when it faces a light head-on and gets darker as it turns away, like the side of a
+   * mountain facing the morning sun.
+   *
+   * @return The shared lit shader.
+   */
+  public static @NotNull FlixelShader3d lit() {
+    if (lit == null) {
+      lit = new FlixelShader3d(LIT_SOURCE, "flixel3d lit");
+    }
+    return lit;
+  }
+
+  /**
+   * Loads a shader from a WGSL file.
+   *
+   * <p>When the file does not exist, an error is logged and the returned shader is invalid, so materials that use
+   * it draw nothing instead of crashing the game.
+   *
+   * @param file The {@code .wgsl} file, usually in a {@code shaders/3d/} folder.
+   * @return The shader.
+   */
+  public static @NotNull FlixelShader3d load(@NotNull FlixelFile file) {
+    Objects.requireNonNull(file, "The shader file cannot be null.");
+    String path = file.getPath();
+    if (!file.exists()) {
+      FlixelShader3d missing = new FlixelShader3d("", path);
+      missing.fail("the file does not exist.");
+      return missing;
+    }
+    return new FlixelShader3d(file.readString(), path);
+  }
+
+  /**
+   * Releases the GPU objects of this shader. Materials that still use it draw nothing afterward.
+   *
+   * <p>The built-in shaders are shared, so destroying one of them only frees its GPU objects; it is rebuilt the next
+   * time it is drawn.
+   */
+  public void destroy() {
+    FlixelScene3dManager manager = FlixelScene3dManager.peek();
+    if (manager != null) {
+      manager.getRenderer().forget(this);
+    }
+    releaseGpu();
+    if (this != unlit && this != lit) {
+      destroyed = true;
+    }
+  }
+
+  /**
+   * Marks this shader as unusable and logs why.
+   *
+   * @param reason The end of the sentence "Shader 'name' cannot be used because ...".
+   */
+  void fail(@NotNull String reason) {
+    if (!failed) {
+      failed = true;
+      Flixel.error("3D shader '{}' cannot be used because {}", label, reason);
+    }
+  }
+
+  void releaseGpu() {
+    if (pipelineLayout != null) {
+      pipelineLayout.release();
+      pipelineLayout = null;
+    }
+    if (shaderGroupLayout != null) {
+      shaderGroupLayout.release();
+      shaderGroupLayout = null;
+    }
+    if (module != null) {
+      module.release();
+      module = null;
+    }
+    generation = 0;
+  }
+
+  /**
+   * Returns whether materials can draw with this shader.
+   *
+   * @return {@code false} when the file broke the contract, the GPU rejected it, or it was destroyed.
+   */
+  public boolean isValid() {
+    return !failed && !destroyed;
+  }
+
+  /**
+   * Returns whether the shader declares its own uniform struct at {@code @group(1) @binding(0)}.
+   *
+   * @return {@code true} when there is at least one uniform to set.
+   */
+  public boolean hasUniforms() {
+    return !layout.isEmpty();
+  }
+
+  int getId() {
+    return id;
+  }
+
+  public @NotNull String getSource() {
+    return source;
+  }
+
+  public @NotNull String getLabel() {
+    return label;
+  }
+
+  /**
+   * Returns the vertex entry point the GPU runs.
+   *
+   * @return {@code vs_main} when the file defines it, otherwise the preamble's {@code flixel3d_vs}.
+   */
+  public @NotNull String getVertexEntry() {
+    return vertexEntry;
+  }
+
+  /**
+   * Returns the layout of the shader's own uniform struct, the "floor plan" that says where each member lives.
+   *
+   * @return The layout, which is empty when the shader declares no uniform struct.
+   */
+  public @NotNull FlixelUniformLayout getLayout() {
+    return layout;
+  }
+
+  public boolean isDestroyed() {
+    return destroyed;
+  }
+}

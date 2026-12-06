@@ -1,0 +1,459 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.Flixel;
+import org.flixelgdx.file.FlixelFile;
+import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.graphics.FlixelGraphic;
+import org.flixelgdx.graphics.FlixelTexture;
+import org.flixelgdx.graphics.FlixelUniformBuffer;
+import org.flixelgdx.math.FlixelMatrix;
+import org.flixelgdx.math.FlixelVector;
+import org.flixelgdx.util.FlixelColor;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import io.github.stringdotjar.jwebgpu.GpuBindGroup;
+import io.github.stringdotjar.jwebgpu.GpuBuffer;
+import io.github.stringdotjar.jwebgpu.GpuSampler;
+import io.github.stringdotjar.jwebgpu.GpuTextureView;
+
+import java.util.Objects;
+
+/**
+ * How the surface of a mesh looks: a shader, a base color, an optional texture, and the shader's own settings.
+ *
+ * <p>If a mesh is the shape of a statue, the material is the paint: the same box can be a wooden crate or a shiny
+ * gift depending on the material it is drawn with. A material can be shared by many models, so changing its color
+ * changes all of them at once.
+ *
+ * <pre>{@code
+ * // A flat, unlit color, like a sticker.
+ * FlixelMaterial glow = FlixelMaterial.unlit(FlixelColor.CYAN);
+ *
+ * // A lit surface with a texture: the texture is tinted by the base color and shaded by the scene's lights.
+ * FlixelMaterial crate = FlixelMaterial.lit(FlixelColor.WHITE).loadTexture(Flixel.files.internal("crate.png"));
+ *
+ * // A custom shader from shaders/3d/, with its own uniforms set by name.
+ * FlixelMaterial toon = FlixelMaterial.load(Flixel.files.internal("shaders/3d/toon.wgsl")).setUniform("bands", 3f);
+ * }</pre>
+ *
+ * <h2>Colors and textures</h2>
+ *
+ * <p>The base color is multiplied with the texture, so a white base color shows the texture as it is and a
+ * material without a texture shows the base color. Colors are given as they appear on screen, like everywhere
+ * else in FlixelGDX (see {@link FlixelWgsl3d} for how the lit shader still lights them correctly). The texture is
+ * sampled smoothly when {@link FlixelTexture#isSmooth()} is {@code true} and with sharp pixels otherwise, and it
+ * repeats when texture coordinates go past its edges.
+ *
+ * <h2>Uniforms</h2>
+ *
+ * <p>A custom shader may declare one uniform struct at {@code @group(1) @binding(0)}. Each material gets its own
+ * copy of those values, set by member name with {@link #setUniform(String, float)} and its overloads. Names that the
+ * shader does not declare are ignored, like in a 2D shader.
+ *
+ * <p>The values a material holds are sent to the GPU once per frame, right before the first model that uses it is
+ * drawn. Changing a material in the middle of a frame (for example from an object's {@code draw3d(...)} call)
+ * therefore affects every model drawn with it in that frame.
+ */
+public class FlixelMaterial {
+
+  @Nullable
+  GpuBuffer materialBuffer;
+  @Nullable
+  GpuBuffer uniformBuffer;
+  @Nullable
+  GpuBindGroup frameworkGroup;
+  @Nullable
+  GpuBindGroup shaderGroup;
+  @Nullable
+  GpuTextureView boundView;
+  @Nullable
+  GpuSampler boundSampler;
+  @Nullable
+  GpuBuffer boundRing;
+  int generation;
+  final float[] uploadedColor = new float[4];
+
+  private final FlixelShader3d shader;
+  private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
+  @Nullable
+  private final FlixelUniformBuffer uniforms;
+  @Nullable
+  private FlixelTexture texture;
+  @Nullable
+  private FlixelGraphic graphic;
+
+  boolean colorUploaded;
+
+  private boolean doubleSided;
+  private boolean destroyed;
+
+  /** Creates a white material with the built-in unlit shader. */
+  public FlixelMaterial() {
+    this(FlixelShader3d.unlit());
+  }
+
+  /**
+   * Creates a white material with the given shader.
+   *
+   * @param shader The shader to draw with. It may be shared with other materials.
+   */
+  public FlixelMaterial(@NotNull FlixelShader3d shader) {
+    this.shader = Objects.requireNonNull(shader, "The shader cannot be null.");
+    this.uniforms = shader.hasUniforms() ? new FlixelUniformBuffer(shader.getLayout()) : null;
+  }
+
+  /**
+   * Creates a material with the built-in unlit shader, which ignores lights.
+   *
+   * @param color The base color, copied into the material.
+   * @return The new material.
+   * @see FlixelShader3d#unlit()
+   */
+  public static @NotNull FlixelMaterial unlit(@NotNull FlixelColor color) {
+    return new FlixelMaterial(FlixelShader3d.unlit()).setColor(color);
+  }
+
+  /**
+   * Creates a material with the built-in lit shader, which is shaded by the scene's ambient color and lights.
+   *
+   * @param color The base color, copied into the material.
+   * @return The new material.
+   * @see FlixelShader3d#lit()
+   */
+  public static @NotNull FlixelMaterial lit(@NotNull FlixelColor color) {
+    return new FlixelMaterial(FlixelShader3d.lit()).setColor(color);
+  }
+
+  /**
+   * Creates a white material with a custom shader loaded from a WGSL file.
+   *
+   * <p>Each call loads the file again and creates a new shader. To share one shader between several materials, load
+   * it once with {@link FlixelShader3d#load(FlixelFile)} and pass it to {@link #FlixelMaterial(FlixelShader3d)}.
+   *
+   * @param file The {@code .wgsl} file, usually in a {@code shaders/3d/} folder.
+   * @return The new material.
+   */
+  public static @NotNull FlixelMaterial load(@NotNull FlixelFile file) {
+    return new FlixelMaterial(FlixelShader3d.load(file));
+  }
+
+  /**
+   * Sets the base color by copying another color.
+   *
+   * @param color The new base color, as it appears on screen, with straight alpha.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setColor(@NotNull FlixelColor color) {
+    this.color.set(color);
+    return this;
+  }
+
+  /**
+   * Sets the base color from its components.
+   *
+   * @param r The red component, from 0 to 1.
+   * @param g The green component, from 0 to 1.
+   * @param b The blue component, from 0 to 1.
+   * @param a The alpha component, from 0 to 1.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setColor(float r, float g, float b, float a) {
+    color.set(r, g, b, a);
+    return this;
+  }
+
+  /**
+   * Sets the texture, which the base color is multiplied with.
+   *
+   * <p>The material does not own the texture: destroying the material leaves it alone. A texture loaded with
+   * {@link #loadTexture(FlixelFile)} before is released.
+   *
+   * @param texture The texture, or {@code null} for none.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setTexture(@Nullable FlixelTexture texture) {
+    releaseGraphic();
+    this.texture = texture;
+    return this;
+  }
+
+  /**
+   * Loads an image through the framework's asset system and uses it as the texture.
+   *
+   * <p>The image is shared through {@code Flixel.assets} exactly like a sprite's graphic: loading the same file in
+   * many materials and sprites keeps one copy in memory. The material holds on to it until it gets another texture
+   * or is destroyed.
+   *
+   * @param file The image file, such as a {@code .png}.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial loadTexture(@NotNull FlixelFile file) {
+    Objects.requireNonNull(file, "The texture file cannot be null.");
+    FlixelGraphic loaded = Flixel.assets.<FlixelGraphic>get(file.getPath()).retain().get();
+    releaseGraphic();
+    graphic = loaded;
+    texture = loaded.getTexture();
+    return this;
+  }
+
+  /**
+   * Returns whether the shader declares a uniform with the given name.
+   *
+   * @param name The member name, such as {@code bands} or {@code light.color}.
+   * @return {@code true} when {@link #setUniform(String, float)} and its overloads would change something.
+   */
+  public boolean hasUniform(@NotNull String name) {
+    return uniforms != null && uniforms.has(name);
+  }
+
+  /**
+   * Sets a {@code f32} (or {@code i32} / {@code u32}) uniform of the shader by name.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param value The new value.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, float value) {
+    if (uniforms != null) {
+      uniforms.setFloat(name, value);
+    }
+    return this;
+  }
+
+  /**
+   * Sets an {@code i32} or {@code u32} uniform of the shader by name. On an {@code f32} member the value is converted.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param value The new value.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, int value) {
+    if (uniforms != null) {
+      uniforms.setInt(name, value);
+    }
+    return this;
+  }
+
+  /**
+   * Sets a {@code vec2} uniform of the shader by name from a 2D vector.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param value The new value.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, @NotNull FlixelVector value) {
+    return setUniform(name, value.x, value.y);
+  }
+
+  /**
+   * Sets a {@code vec3} uniform of the shader by name from a 3D vector.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param value The new value.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, @NotNull FlixelVector3 value) {
+    return setUniform(name, value.x, value.y, value.z);
+  }
+
+  /**
+   * Sets a {@code vec4} (or smaller) uniform of the shader by name from a color, as red, green, blue and alpha.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param value The new value.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, @NotNull FlixelColor value) {
+    if (uniforms != null) {
+      uniforms.setColor(name, value);
+    }
+    return this;
+  }
+
+  /**
+   * Sets a matrix uniform of the shader by name.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param value The new value. Only as many columns and rows as the member has are copied.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, @NotNull FlixelMatrix value) {
+    if (uniforms != null) {
+      uniforms.setMatrix(name, value);
+    }
+    return this;
+  }
+
+  /**
+   * Sets a {@code vec2} uniform of the shader by name.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param x The first component.
+   * @param y The second component.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, float x, float y) {
+    if (uniforms != null) {
+      uniforms.set(name, x, y);
+    }
+    return this;
+  }
+
+  /**
+   * Sets a {@code vec3} uniform of the shader by name.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param x The first component.
+   * @param y The second component.
+   * @param z The third component.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, float x, float y, float z) {
+    if (uniforms != null) {
+      uniforms.set(name, x, y, z);
+    }
+    return this;
+  }
+
+  /**
+   * Sets a {@code vec4} uniform of the shader by name.
+   *
+   * @param name The member name in the shader's uniform struct.
+   * @param x The first component.
+   * @param y The second component.
+   * @param z The third component.
+   * @param w The fourth component.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setUniform(@NotNull String name, float x, float y, float z, float w) {
+    if (uniforms != null) {
+      uniforms.set(name, x, y, z, w);
+    }
+    return this;
+  }
+
+  /**
+   * Frees the GPU objects of this material and releases a texture loaded with {@link #loadTexture(FlixelFile)}.
+   *
+   * <p>The shader and a texture set with {@link #setTexture(FlixelTexture)} are not destroyed, because other
+   * materials may share them. Models that still use a destroyed material draw nothing.
+   */
+  public void destroy() {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    releaseGraphic();
+    texture = null;
+    releaseGpu();
+  }
+
+  void releaseGpu() {
+    if (frameworkGroup != null) {
+      frameworkGroup.release();
+      frameworkGroup = null;
+    }
+    if (shaderGroup != null) {
+      shaderGroup.release();
+      shaderGroup = null;
+    }
+    if (materialBuffer != null) {
+      materialBuffer.release();
+      materialBuffer = null;
+    }
+    if (uniformBuffer != null) {
+      uniformBuffer.release();
+      uniformBuffer = null;
+    }
+    boundView = null;
+    boundSampler = null;
+    boundRing = null;
+    colorUploaded = false;
+    generation = 0;
+  }
+
+  private void releaseGraphic() {
+    if (graphic != null) {
+      graphic.release();
+      graphic = null;
+    }
+  }
+
+  public @NotNull FlixelShader3d getShader() {
+    return shader;
+  }
+
+  /**
+   * Returns the base color. It is the material's own object: changing it changes the material.
+   *
+   * @return The live base color.
+   */
+  public @NotNull FlixelColor getColor() {
+    return color;
+  }
+
+  public @Nullable FlixelTexture getTexture() {
+    return texture;
+  }
+
+  /**
+   * Returns the shader's uniform values of this material, or {@code null} when the shader declares none.
+   *
+   * @return The uniform buffer, whose bytes are sent to the GPU when they change.
+   */
+  public @Nullable FlixelUniformBuffer getUniforms() {
+    return uniforms;
+  }
+
+  /**
+   * Returns whether both sides of each triangle are drawn.
+   *
+   * @return {@code true} when back faces are drawn too.
+   */
+  public boolean isDoubleSided() {
+    return doubleSided;
+  }
+
+  /**
+   * Chooses whether both sides of each triangle are drawn.
+   *
+   * <p>By default only the front side (the side the triangle's normal points to) is drawn, which skips the inside of
+   * closed shapes and halves the work. Make a material double-sided for thin things seen from both sides, such as a
+   * leaf, a flag or a sheet of paper.
+   *
+   * @param doubleSided {@code true} to draw back faces too.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setDoubleSided(boolean doubleSided) {
+    this.doubleSided = doubleSided;
+    return this;
+  }
+
+  public boolean isDestroyed() {
+    return destroyed;
+  }
+}

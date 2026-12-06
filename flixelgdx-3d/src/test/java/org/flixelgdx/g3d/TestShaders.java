@@ -1,0 +1,92 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.file.FlixelFile;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+/** Shader sources and an in-memory file for the 3D tests. */
+final class TestShaders {
+
+  static final String TINT = """
+      struct Params {
+        amount: f32,
+        tint: vec4f,
+      }
+      @group(1) @binding(0) var<uniform> params: Params;
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        let base = flixel3d_base_color(in.uv);
+        return vec4f(mix(base.rgb, params.tint.rgb, params.amount), base.a);
+      }
+      """;
+
+  static final String WAVE = """
+      @vertex
+      fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+        var out: Flixel3dVertexOutput;
+        let world = flixelObject.model * vec4f(in.position + vec3f(0.0, sin(in.position.x), 0.0), 1.0);
+        out.position = flixelFrame.viewProjection * world;
+        out.worldPosition = world.xyz;
+        out.normal = flixelObject.normal * in.normal;
+        out.uv = in.uv;
+        return out;
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        return vec4f(flixel3d_to_srgb(flixel3d_light(in.normal, in.worldPosition)), 1.0);
+      }
+      """;
+
+  static final String BROKEN = """
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        return notDefinedAnywhere(in.uv);
+      }
+      """;
+
+  private TestShaders() {}
+
+  static FlixelFile file(@NotNull String path, @Nullable String text) {
+    return new FlixelFile() {
+      @Override
+      public String getPath() {
+        return path;
+      }
+
+      @Override
+      public boolean exists() {
+        return text != null;
+      }
+
+      @Override
+      public String readString() {
+        return text;
+      }
+    };
+  }
+}

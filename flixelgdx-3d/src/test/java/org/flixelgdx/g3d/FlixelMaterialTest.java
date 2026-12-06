@@ -1,0 +1,125 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.graphics.FlixelNoopTexture;
+import org.flixelgdx.math.FlixelMatrix;
+import org.flixelgdx.math.FlixelVector;
+import org.flixelgdx.util.FlixelColor;
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class FlixelMaterialTest {
+
+  private static float floatAt(FlixelMaterial material, int offset) {
+    return ByteBuffer.wrap(material.getUniforms().getData()).order(ByteOrder.LITTLE_ENDIAN).getFloat(offset);
+  }
+
+  @Test
+  void theFactoriesPickTheBuiltInShadersAndCopyTheColor() {
+    FlixelColor color = new FlixelColor(FlixelColor.RED);
+    FlixelMaterial unlit = FlixelMaterial.unlit(color);
+    FlixelMaterial lit = FlixelMaterial.lit(color);
+    assertSame(FlixelShader3d.unlit(), unlit.getShader());
+    assertSame(FlixelShader3d.lit(), lit.getShader());
+    color.set(FlixelColor.BLUE);
+    assertEquals(FlixelColor.RED.getRgba8888(), unlit.getColor().getRgba8888(), "the color was copied");
+    assertSame(FlixelShader3d.unlit(), new FlixelMaterial().getShader());
+    assertEquals(FlixelColor.WHITE.getRgba8888(), new FlixelMaterial().getColor().getRgba8888());
+  }
+
+  @Test
+  void builtInMaterialsHaveNoUniformsAndIgnoreThem() {
+    FlixelMaterial material = new FlixelMaterial();
+    assertNull(material.getUniforms());
+    assertFalse(material.hasUniform("amount"));
+    assertSame(material, material.setUniform("amount", 1f).setUniform("count", 2)
+        .setUniform("tint", FlixelColor.RED).setUniform("m", new FlixelMatrix())
+        .setUniform("v", 1f, 2f).setUniform("v", 1f, 2f, 3f).setUniform("v", 1f, 2f, 3f, 4f));
+  }
+
+  @Test
+  void customUniformsAreWrittenByName() {
+    FlixelMaterial material = new FlixelMaterial(new FlixelShader3d(TestShaders.TINT));
+    assertNotNull(material.getUniforms());
+    assertTrue(material.hasUniform("amount"));
+    assertTrue(material.hasUniform("tint"));
+    assertFalse(material.hasUniform("missing"));
+    material.setUniform("amount", 0.5f).setUniform("tint", 0.1f, 0.2f, 0.3f, 0.4f);
+    assertEquals(0.5f, floatAt(material, 0));
+    assertEquals(0.1f, floatAt(material, 16));
+    assertEquals(0.4f, floatAt(material, 28));
+    material.setUniform("tint", FlixelColor.WHITE).setUniform("amount", 3);
+    assertEquals(1f, floatAt(material, 16));
+    assertEquals(3f, floatAt(material, 0));
+    material.setUniform("tint", new FlixelVector(5f, 6f)).setUniform("tint", new FlixelVector3(7f, 8f, 9f));
+    assertEquals(7f, floatAt(material, 16));
+    assertEquals(9f, floatAt(material, 24));
+    material.setUniform("tint", 1f, 2f).setUniform("tint", 1f, 2f, 3f);
+    assertEquals(3f, floatAt(material, 24));
+    material.setUniform("missing", 1f).setUniform("tint", new FlixelMatrix());
+  }
+
+  @Test
+  void colorTextureAndSidesCanBeChanged() {
+    FlixelNoopTexture texture = new FlixelNoopTexture(4, 4);
+    FlixelMaterial material = new FlixelMaterial().setColor(0.5f, 0.25f, 1f, 1f).setTexture(texture)
+        .setDoubleSided(true);
+    assertEquals(0.25f, material.getColor().getGreen(), 0.01f);
+    assertSame(texture, material.getTexture());
+    assertTrue(material.isDoubleSided());
+    material.setTexture(null).setColor(FlixelColor.GREEN);
+    assertNull(material.getTexture());
+    assertEquals(FlixelColor.GREEN.getRgba8888(), material.getColor().getRgba8888());
+  }
+
+  @Test
+  void aLoadedTextureIsHeldUntilTheMaterialLetsGoOfIt() {
+    FlixelMaterial material = new FlixelMaterial().loadTexture(TestShaders.file("crate.png", ""));
+    assertNotNull(material.getTexture());
+    material.loadTexture(TestShaders.file("other.png", ""));
+    assertNotNull(material.getTexture());
+    material.destroy();
+    assertTrue(material.isDestroyed());
+    assertNull(material.getTexture());
+    material.destroy();
+  }
+
+  @Test
+  void loadingAShaderFileGivesAMaterialWithItsUniforms() {
+    FlixelMaterial material = FlixelMaterial.load(TestShaders.file("shaders/3d/tint.wgsl", TestShaders.TINT));
+    assertTrue(material.getShader().isValid());
+    assertTrue(material.hasUniform("tint"));
+  }
+}
