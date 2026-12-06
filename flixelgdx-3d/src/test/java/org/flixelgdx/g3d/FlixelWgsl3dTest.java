@@ -1,0 +1,134 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.backend.gpu.wgsl.FlixelWgslLayout;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Properties;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class FlixelWgsl3dTest {
+
+  private static final String PREAMBLES = "/META-INF/shaders/preambles/";
+
+  private static String resource(String name) throws IOException {
+    try (InputStream in = FlixelWgsl3dTest.class.getResourceAsStream(PREAMBLES + name)) {
+      assertNotNull(in, name + " is missing from the resources");
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    }
+  }
+
+  private static Properties contract() throws IOException {
+    Properties p = new Properties();
+    p.load(new StringReader(resource("3d.properties")));
+    return p;
+  }
+
+  @Test
+  void thePreambleResourceIsTheSameTextAsTheConstant() throws IOException {
+    assertEquals(resource("3d.wgsl"), FlixelWgsl3d.PREAMBLE,
+        "FlixelWgsl3d.PREAMBLE and META-INF/shaders/preambles/3d.wgsl differ; update both to the same text.");
+  }
+
+  @Test
+  void theContractNamesTheEntryPointsAndGroupsOfTheConstants() throws IOException {
+    Properties p = contract();
+    assertEquals(FlixelWgsl3d.FRAGMENT_ENTRY, p.getProperty("entry.fragment"));
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, p.getProperty("entry.vertex"));
+    assertEquals(FlixelWgsl3d.DEFAULT_VERTEX_ENTRY, p.getProperty("entry.defaultVertex"));
+    assertEquals(FlixelWgsl3d.FRAMEWORK_GROUP, Integer.parseInt(p.getProperty("framework.group")));
+    assertEquals(FlixelWgsl3d.SHADER_GROUP, Integer.parseInt(p.getProperty("shader.group")));
+    assertEquals(FlixelWgsl3d.SHADER_BINDING, Integer.parseInt(p.getProperty("shader.binding")));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn " + FlixelWgsl3d.DEFAULT_VERTEX_ENTRY + "("));
+  }
+
+  @Test
+  void theContractBindingsMatchTheRendererSizes() throws IOException {
+    Properties p = contract();
+    assertEquals("uniform " + FlixelWgsl3d.FRAME_SIZE + " vertex fragment", p.getProperty("framework.binding.0"));
+    assertEquals("uniform " + FlixelWgsl3d.OBJECT_SIZE + " vertex fragment", p.getProperty("framework.binding.1"));
+    assertEquals("uniform " + FlixelWgsl3d.MATERIAL_SIZE + " vertex fragment",
+        p.getProperty("framework.binding.2"));
+    assertEquals("texture_2d fragment", p.getProperty("framework.binding.3"));
+    assertEquals("sampler fragment", p.getProperty("framework.binding.4"));
+    assertEquals(null, p.getProperty("framework.binding.5"));
+  }
+
+  @Test
+  void theContractVertexLayoutMatchesTheMeshVertex() throws IOException {
+    Properties p = contract();
+    assertEquals("position:float32x3,normal:float32x3,uv:float32x2", p.getProperty("vertex.attributes"));
+    assertEquals(FlixelWgsl3d.VERTEX_STRIDE, Integer.parseInt(p.getProperty("vertex.stride")));
+  }
+
+  @Test
+  void theUniformStructsHaveTheSizesTheRendererWrites() {
+    assertEquals(FlixelWgsl3d.FRAME_SIZE,
+        FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame").getSize());
+    assertEquals(FlixelWgsl3d.OBJECT_SIZE,
+        FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dObject").getSize());
+    assertEquals(FlixelWgsl3d.MATERIAL_SIZE,
+        FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dMaterial").getSize());
+    assertEquals(FlixelWgsl3d.LIGHT_SIZE,
+        FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dLight").getSize());
+    FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
+    assertEquals(FlixelWgsl3d.LIGHTS_OFFSET, frame.getOffset(frame.find("lights[0].direction")));
+    assertEquals(FlixelWgsl3d.LIGHTS_OFFSET + FlixelWgsl3d.LIGHT_SIZE,
+        frame.getOffset(frame.find("lights[1].direction")));
+    assertEquals(204, frame.getOffset(frame.find("lightCount")));
+    assertEquals(208, frame.getOffset(frame.find("ambient")));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_MAX_LIGHTS: u32 = " + FlixelWgsl3d.MAX_LIGHTS + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("array<Flixel3dLight, " + FlixelWgsl3d.MAX_LIGHTS + ">"));
+  }
+
+  @Test
+  void assemblingPutsThePreambleAndALineBreakInFrontOfTheFile() {
+    String source = "@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }";
+    String full = FlixelWgsl3d.assemble(source);
+    assertTrue(full.startsWith(FlixelWgsl3d.PREAMBLE));
+    assertEquals(FlixelWgsl3d.PREAMBLE + "\n" + source, full);
+  }
+
+  @Test
+  void theVertexEntryIsTheFilesOwnOnlyWhenItDefinesOne() {
+    assertEquals(FlixelWgsl3d.DEFAULT_VERTEX_ENTRY, FlixelWgsl3d.vertexEntryOf("fn fs_main() {}"));
+    assertEquals(FlixelWgsl3d.DEFAULT_VERTEX_ENTRY, FlixelWgsl3d.vertexEntryOf("// fn vs_main() {}"));
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.vertexEntryOf("@vertex fn vs_main() {}"));
+  }
+
+  @Test
+  void aFileWithoutFsMainHasNoFragmentEntry() {
+    assertTrue(FlixelWgsl3d.hasFragmentEntry("@fragment fn fs_main() {}"));
+    assertFalse(FlixelWgsl3d.hasFragmentEntry("/* fn fs_main() */ fn other() {}"));
+  }
+}

@@ -1,0 +1,141 @@
+// FlixelGDX 3D WGSL preamble.
+//
+// The 3D renderer puts this text in front of every 3D shader before it is compiled, so shader files never
+// declare these names themselves. The shader plugin reads this file to check shaders in a shaders/3d/ folder at
+// build time, and the renderer uses the same text from the FlixelWgsl3d.PREAMBLE constant; a unit test fails the
+// build if the two ever differ.
+//
+// Bind group 0 belongs to the renderer and is bound for every draw:
+//   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
+//   binding 1: Flixel3dObject uniform (the model matrix and the normal matrix of the object being drawn)
+//   binding 2: Flixel3dMaterial uniform (the material's base color)
+//   binding 3: the material's texture (a white pixel when the material has none)
+//   binding 4: the sampler (nearest or linear, following the texture's smooth setting; it repeats)
+//
+// Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
+// by name from Java with FlixelMaterial.setUniform(...).
+//
+// A shader file must define a fragment entry point named fs_main. It may also define a vertex entry point named
+// vs_main; when it does not, the default flixel3d_vs below is used.
+//
+// Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
+// returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
+// flixel3d_to_srgb(...) convert between the two, and flixel3d_light(...) returns linear light.
+
+// The most lights a scene sends to its shaders. Lights past this count are ignored.
+const FLIXEL3D_MAX_LIGHTS: u32 = 8u;
+
+// The light kind of a directional light, like the sun: same direction everywhere, no position.
+const FLIXEL3D_LIGHT_DIRECTIONAL: u32 = 0u;
+
+// One light of the scene.
+struct Flixel3dLight {
+  // The direction the light travels in world space, normalized (directional lights).
+  direction: vec3f,
+  // The light kind, such as FLIXEL3D_LIGHT_DIRECTIONAL.
+  kind: u32,
+  // The light color, as it appears on screen (sRGB).
+  color: vec3f,
+  // How strong the light is. 1 is full strength.
+  intensity: f32,
+  // The position of the light in world space. Reserved for lights that have a position.
+  position: vec3f,
+  // How far the light reaches, in meters. Reserved for lights that have a position.
+  range: f32,
+  // The cosines of the inner and outer cone angles. Reserved for lights shaped like a cone.
+  cone: vec2f,
+}
+
+// Everything that is the same for every object of one scene in one frame.
+struct Flixel3dFrame {
+  // Maps world space to clip space: projection times view. Column-major.
+  viewProjection: mat4x4f,
+  // Maps world space to the camera's space, where the camera looks down -z.
+  view: mat4x4f,
+  // Maps the camera's space to clip space.
+  projection: mat4x4f,
+  // The camera's position in world space.
+  cameraPosition: vec3f,
+  // How many entries of lights are in use.
+  lightCount: u32,
+  // The ambient light color in rgb, as it appears on screen (sRGB). The alpha is not used.
+  ambient: vec4f,
+  // The lights of the scene (FLIXEL3D_MAX_LIGHTS of them). Only the first lightCount entries are valid.
+  lights: array<Flixel3dLight, 8>,
+}
+
+// Everything that belongs to the object being drawn.
+struct Flixel3dObject {
+  // Maps the object's own space to world space.
+  model: mat4x4f,
+  // Turns the object's normals into world space: the inverse transpose of the model matrix.
+  normal: mat3x3f,
+}
+
+// The material settings every material has.
+struct Flixel3dMaterial {
+  // The base color, multiplied with the texture. As it appears on screen (sRGB), with straight alpha.
+  baseColor: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
+@group(0) @binding(1) var<uniform> flixelObject: Flixel3dObject;
+@group(0) @binding(2) var<uniform> flixelMaterial: Flixel3dMaterial;
+@group(0) @binding(3) var flixelTexture: texture_2d<f32>;
+@group(0) @binding(4) var flixelSampler: sampler;
+
+// One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
+struct Flixel3dVertexInput {
+  @location(0) position: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+}
+
+// What the vertex stage hands to the fragment stage. Custom vertex shaders must return this struct.
+struct Flixel3dVertexOutput {
+  @builtin(position) position: vec4f,
+  @location(0) worldPosition: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+}
+
+@vertex
+fn flixel3d_vs(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+  var out: Flixel3dVertexOutput;
+  let world = flixelObject.model * vec4f(in.position, 1.0);
+  out.position = flixelFrame.viewProjection * world;
+  out.worldPosition = world.xyz;
+  out.normal = flixelObject.normal * in.normal;
+  out.uv = in.uv;
+  return out;
+}
+
+// Returns the material's base color times its texture at uv, as it appears on screen (sRGB).
+fn flixel3d_base_color(uv: vec2f) -> vec4f {
+  return textureSample(flixelTexture, flixelSampler, uv) * flixelMaterial.baseColor;
+}
+
+// Turns a color as it appears on screen (sRGB) into linear light.
+fn flixel3d_to_linear(color: vec3f) -> vec3f {
+  return pow(max(color, vec3f(0.0)), vec3f(2.2));
+}
+
+// Turns linear light back into a color as it appears on screen (sRGB).
+fn flixel3d_to_srgb(color: vec3f) -> vec3f {
+  return pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
+}
+
+// Returns the linear light that reaches a surface: the ambient light plus every light (Lambert).
+fn flixel3d_light(normal: vec3f, worldPosition: vec3f) -> vec3f {
+  let n = normalize(normal);
+  var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
+  let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
+  for (var i = 0u; i < count; i++) {
+    let light = flixelFrame.lights[i];
+    if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
+      let amount = max(dot(n, -light.direction), 0.0);
+      total += flixel3d_to_linear(light.color) * light.intensity * amount;
+    }
+  }
+  return total;
+}
