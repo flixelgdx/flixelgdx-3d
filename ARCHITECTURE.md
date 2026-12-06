@@ -5,8 +5,8 @@ it is put together and why.
 
 > [!NOTE]
 > The extension is in its second phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
-> culling and transparency), static glTF loading, arcade physics, raycasts, 3D sprites, fog and low-resolution
-> scenes exist (see
+> culling and transparency), static glTF loading, arcade physics, raycasts, 3D sprites, fog, low-resolution
+> scenes, toon shading, outlines and the retro preset exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -145,9 +145,9 @@ mirroring the 2D contract:
 
 | Group / binding | Name | What | How it is bound |
 |-----------------|------|------|-----------------|
-| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights, fog (768 bytes) | Uniform ring, dynamic offset per scene |
-| 0 / 1 | `flixelObject` | Model and normal matrices, a tint and a texture coordinate transform (160 bytes) | Uniform ring, dynamic offset per draw |
-| 0 / 2 | `flixelMaterial` | Base color and alpha cutoff (32 bytes) | The material's own small buffer, written when the color changes |
+| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights, fog, the color target's size, retro bits and color levels (784 bytes) | Uniform ring, dynamic offset per scene |
+| 0 / 1 | `flixelObject` | Model and normal matrices, a tint, a texture coordinate transform and an outline size (176 bytes) | Uniform ring, dynamic offset per draw |
+| 0 / 2 | `flixelMaterial` | Base color, alpha cutoff, toon bands and rim light (48 bytes) | The material's own small buffer, written when a value changes |
 | 0 / 3 | `flixelTexture` | The material's texture, or a white pixel | Material bind group |
 | 0 / 4 | `flixelSampler` | The material's filter (by default the texture's smooth flag) and wrap modes | Material bind group, one shared sampler per combination |
 | 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
@@ -158,10 +158,11 @@ device's `minUniformBufferOffsetAlignment`; it starts at 256 KB and doubles (up 
 fit. Nothing else is created while drawing:
 
 - **Pipelines** are cached by a number built from the shader, the vertex layout, the color and depth formats, the
-  culling mode, the front face winding (clockwise for mirrored meshes), and the alpha mode (which decides the blend
-  state and whether depth is written).
-- **Bind groups** are built once per material and rebuilt only when its texture view, its sampler or the ring
-  buffer changes.
+  culling mode (back, none for double-sided materials, or front for outlines), the front face winding (clockwise for
+  mirrored meshes), and the alpha mode (which decides the blend state and whether depth is written).
+- **Bind groups** are built once per material and sampler filter (a material drawn both in a scene that forces
+  nearest filtering and in one that does not keeps two) and rebuilt only when its texture view, its sampler or the
+  ring buffer changes.
 - **Meshes** are uploaded once. Materials upload their base color and uniforms only when they change, so a
   material holds one set of values per frame.
 - After a device loss everything is rebuilt from the data kept in memory, the next time it is drawn.
@@ -182,6 +183,40 @@ with a density) and its values, set with `FlixelScene3d.setLinearFog(...)`, `set
 `clearFog()`. The built-in shaders end with `flixel3d_apply_fog(color, worldPosition)`, which mixes the on-screen
 color toward the fog color by `flixel3d_fog_amount(worldPosition)` (measured from the camera's position); custom
 shaders call it the same way.
+
+#### Toon shading, outlines and the retro look
+
+**Toon shading** (`FlixelMaterial.toon(color)`, the built-in `FlixelShader3d.toon()`) is the lit shader with the
+amount of each light cut into flat bands: with `n` bands, an amount `a` from 0 to 1 gives `min(floor(a * n), n - 1) /
+(n - 1)` (`flixel3d_toon_band(...)`), so 3 bands give shadow, half light and full light. The ambient light is not
+banded. A hard rim light (`setRimLight(color, strength)`, `setRimWidth(...)`) is added where the surface turns away
+from the camera. The bands and the rim live in `flixelMaterial`, so custom shaders can use them with
+`flixel3d_toon_light(...)` and `flixel3d_rim(...)`.
+
+**Outlines** (`FlixelOutline`, set on a material or a model; a model's replaces its materials' while it is on) use the
+inverted hull method. Right after a mesh is drawn, it is drawn again with the built-in outline shader, which pushes
+every vertex out along its normal by the thickness in meters, or by a number of pixels of the color target in the
+direction the normal points on screen, and paints the outline color (sent as the draw's tint, with the size in
+`flixelObject.outline`). That draw culls front faces instead of back faces (both swapped for mirrored meshes), reuses
+the material's bind group and alpha mode (so `MASK` cut-outs match), and gets fog. Blended meshes and 3D sprites get
+no outline. With frustum culling, an outline in meters grows the mesh's box first. On hard edges whose corners have
+one normal per face (such as `FlixelMesh.box(...)`), the copies of a corner move apart and the outline shows gaps;
+smoothed normals made once at load time, only for the outline, are the planned fix.
+
+**The retro look** is a set of scene settings, because it imitates the machine that draws the whole picture:
+
+| Setting | Where it happens | Why there |
+|---------|------------------|-----------|
+| `setResolution(w, h)` | The scene's color and depth targets, scaled up with nearest filtering | It is the size of the "screen" |
+| `setVertexSnapping(...)` | `flixel3d_snap(clip)` in the vertex stage (`flixel3d_vertex_output(...)`), on the color target's pixel grid | Consoles placed vertices on whole pixels |
+| `setAffineMapping(...)` | `flixel3d_texture_uv(in)` in the fragment stage, from `uv * w` and `w` interpolated with perspective correction | The division cancels the correction, and it needs no `@interpolate(linear)`, which compatibility-mode devices lack |
+| `setColorDepth(bits)`, `setDithering(...)` | `flixel3d_dither(color, fragCoord)`, called by the entry point the renderer adds, after `fs_main` and its fog, before blending | Consoles dithered each polygon as it was drawn, so no extra full-screen pass or target is needed |
+| `setNearestFiltering(...)` | The renderer's sampler choice for every material in the scene | Materials stay untouched and shareable |
+
+The flags, the target size and the number of color steps travel in `flixelFrame`, so each effect costs one uniform
+test when it is off. `setRetro(true)` turns all of them on (240 pixels tall, 5 bits per channel, dithered), and
+`setRetro(false)` turns all of them off. The background color is not dithered, and a shader whose `fs_main` cannot be
+wrapped must call `flixel3d_dither(...)` itself.
 
 There is **no MSAA** yet: the scene targets have one sample, like the framework's render targets.
 
@@ -441,8 +476,8 @@ optional module.
 
 1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials, depth, static glTF
    loading, frustum culling, transparency and arcade physics (all done).
-2. **Stylized track**: billboard sprites, low-resolution scenes and fog (done); toon shading, outlines and a retro
-   preset (next).
+2. **Stylized track**: billboard sprites, low-resolution scenes, fog, toon shading, outlines and a retro preset
+   (done).
 3. **Realistic track**: PBR, shadows, skinning, and instancing.
 
 ## Build system

@@ -47,7 +47,7 @@ the web), and its shaders are written in WGSL.
 - **The scene and the renderer**: `FlixelScene3d`, a normal 2D object that renders its 3D children once per frame
   into its own color and depth targets and draws the result through the 2D batch; `FlixelCamera3d` (perspective or
   orthographic); `FlixelModel` (a mesh with a material); `FlixelMesh` with built-in boxes, planes and spheres;
-  `FlixelMaterial` with an unlit and a lit (Lambert) shader, a base color, an optional texture, and custom WGSL
+  `FlixelMaterial` with an unlit, a lit (Lambert) and a toon shader, a base color, an optional texture, and custom WGSL
   shaders with uniforms set by name; and `FlixelLight` (directional) plus the scene's ambient color.
 - **Culling**: every mesh measures the box around it once, and the scene skips meshes whose box is outside the
   camera's view before anything reaches the GPU (`scene.setFrustumCulling(false)` turns it off;
@@ -75,7 +75,13 @@ the web), and its shaders are written in WGSL.
   transparent pixels by default, and can be blended, tinted, flipped and lit.
 - **Retro looks**: `scene.setResolution(320, 180)` renders the 3D world with a fixed number of big, sharp pixels, and
   `setLinearFog(...)` and `setExponentialFog(...)` fade the distance into a fog color, in the built-in shaders and in
-  custom ones through `flixel3d_apply_fog(...)`.
+  custom ones through `flixel3d_apply_fog(...)`. `scene.setRetro(true)` adds the rest of an early 3D console in one
+  call: vertices snapped to the pixel grid, textures mapped without perspective correction, 15-bit color with ordered
+  dithering, and unsmoothed textures, each still its own setting.
+- **Toon shading and outlines**: `FlixelMaterial.toon(color)` lights a surface in a few flat bands (3 by default),
+  with an optional rim of light along the silhouette, and works with lights, fog, textures and every alpha mode.
+  Materials and models can draw a solid outline in meters or in pixels (the inverted hull method: the mesh is drawn a
+  second time, pushed out along its normals, with front faces culled).
 
 ```java
 public class PlayState extends FlixelState {
@@ -171,6 +177,20 @@ public class ForestState extends FlixelState {
 }
 ```
 
+A cartoon character with an ink outline, in a scene that looks like an early 3D console:
+
+```java
+FlixelScene3d scene = new FlixelScene3d();
+scene.setRetro(true); // 240 pixels tall, snapped vertices, wobbly textures, 15-bit dithered color.
+
+FlixelMaterial skin = FlixelMaterial.toon(FlixelColor.ORANGE)
+    .setBands(3)                              // Shadow, half light and full light.
+    .setRimLight(FlixelColor.WHITE, 0.5f)     // A bright edge along the silhouette.
+    .setOutline(FlixelColor.BLACK, 0.02f);    // A 2 cm ink line around every mesh painted with it.
+scene.add(new FlixelModel(FlixelMesh.sphere(0.5f), skin));
+add(scene);
+```
+
 ## Planned features
 
 The work is split into a shared foundation and two tracks built on top of it.
@@ -187,7 +207,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 
 - Billboard sprites (done)
 - Low-resolution rendering and fog (done)
-- Toon shading, outlines and a retro preset
+- Toon shading, outlines and a retro preset (done)
 
 **Realistic track**
 
