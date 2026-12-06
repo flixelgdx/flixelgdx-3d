@@ -113,6 +113,17 @@ class FlixelWgsl3dTest {
   }
 
   @Test
+  void theObjectUniformCarriesTheTintAndTextureTransformAfterTheMatrices() {
+    FlixelWgslLayout object = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dObject");
+    assertEquals(64, object.getOffset(object.find("normal")));
+    assertEquals(112, object.getOffset(object.find("tint")));
+    assertEquals(128, object.getOffset(object.find("uvU")));
+    assertEquals(144, object.getOffset(object.find("uvV")));
+    assertEquals(FlixelRenderer3d.EXTRA_FLOATS, 4 + 3 + 3);
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("out.uv = flixel3d_uv(in.uv);"));
+  }
+
+  @Test
   void assemblingPutsThePreambleAndALineBreakInFrontOfTheFile() {
     String source = "fn fs_main() -> vec4f { return vec4f(1.0); }";
     String full = FlixelWgsl3d.assemble(source);

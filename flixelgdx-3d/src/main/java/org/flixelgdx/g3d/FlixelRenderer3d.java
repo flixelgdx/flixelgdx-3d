@@ -135,6 +135,9 @@ public final class FlixelRenderer3d {
   /** The format of a scene's depth target. */
   static final GpuTextureFormat DEPTH_FORMAT = GpuTextureFormat.DEPTH24_PLUS;
 
+  /** The per-draw extras: a tint (red, green, blue, alpha), then the two rows of the texture coordinate transform. */
+  static final int EXTRA_FLOATS = 10;
+
   private static final long INITIAL_RING_BYTES = 256L << 10;
   private static final long MAX_RING_BYTES = 64L << 20;
   private static final int FRAME_INTS = FlixelWgsl3d.FRAME_SIZE / 4;
@@ -145,6 +148,7 @@ public final class FlixelRenderer3d {
   private static final int WRAP_MODES = 3;
   private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
   private static final int INITIAL_BLENDED = 16;
+  private static final float[] PLAIN_EXTRAS = { 1f, 1f, 1f, 1f, 1f, 0f, 0f, 0f, 1f, 0f };
 
   private long ringBytes = INITIAL_RING_BYTES;
   private long frameOffset;
@@ -205,6 +209,7 @@ public final class FlixelRenderer3d {
   private FlixelMaterial[] blendMaterials = new FlixelMaterial[INITIAL_BLENDED];
   private FlixelMatrix[] blendWorlds = newMatrices(new FlixelMatrix[INITIAL_BLENDED], 0);
   private float[] blendDistances = new float[INITIAL_BLENDED];
+  private float[] blendExtras = new float[INITIAL_BLENDED * EXTRA_FLOATS];
   private int[] blendOrder = new int[INITIAL_BLENDED];
   private boolean[] blendMirrored = new boolean[INITIAL_BLENDED];
   private float eyeX;
@@ -299,6 +304,17 @@ public final class FlixelRenderer3d {
    */
   public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world,
       boolean mirrored) {
+    submit(mesh, material, world, mirrored, PLAIN_EXTRAS);
+  }
+
+  /**
+   * Draws a mesh like {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean)}, with a tint and a
+   * texture coordinate transform for this draw only.
+   *
+   * @param extras {@value #EXTRA_FLOATS} floats: the tint (red, green, blue, alpha), then the rows {@code (a, b, c)}
+   *     of {@code u = a * u + b * v + c} and of the same for {@code v}. They are copied.
+   */
+  void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras) {
     drawCount++;
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()) {
       return;
@@ -312,14 +328,15 @@ public final class FlixelRenderer3d {
       }
     }
     if (blended) {
-      keepBlended(mesh, material, world, mirrored);
+      keepBlended(mesh, material, world, mirrored, extras);
     } else {
-      record(mesh, material, world, mirrored);
+      record(mesh, material, world, mirrored, extras, 0);
     }
   }
 
   /** Records one draw into the open pass, or only logs it when no pass is being recorded. */
-  private void record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored) {
+  private void record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
+      int extrasAt) {
     if (drawLog != null) {
       drawLog.add(material);
     }
@@ -337,7 +354,7 @@ public final class FlixelRenderer3d {
     if (pipeline == null || !prepareMaterial(material, shader)) {
       return;
     }
-    writeObject(world);
+    writeObject(world, extras, extrasAt);
     long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
     if (objectOffset < 0L) {
       overflow();
@@ -481,13 +498,15 @@ public final class FlixelRenderer3d {
    * Keeps a blended draw for {@link #drawBlended()}, with its world matrix copied and its distance to the camera
    * measured from the center of {@link #worldBox}, which holds the mesh's box in the world.
    */
-  private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored) {
+  private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
+      float[] extras) {
     if (blendCount == blendMeshes.length) {
       int size = blendCount * 2;
       blendMeshes = Arrays.copyOf(blendMeshes, size);
       blendMaterials = Arrays.copyOf(blendMaterials, size);
       blendWorlds = newMatrices(Arrays.copyOf(blendWorlds, size), blendCount);
       blendDistances = Arrays.copyOf(blendDistances, size);
+      blendExtras = Arrays.copyOf(blendExtras, size * EXTRA_FLOATS);
       blendOrder = Arrays.copyOf(blendOrder, size);
       blendMirrored = Arrays.copyOf(blendMirrored, size);
     }
@@ -504,6 +523,7 @@ public final class FlixelRenderer3d {
     blendWorlds[i].set(world);
     blendDistances[i] = distance;
     blendMirrored[i] = mirrored;
+    System.arraycopy(extras, 0, blendExtras, i * EXTRA_FLOATS, EXTRA_FLOATS);
   }
 
   /**
@@ -526,7 +546,7 @@ public final class FlixelRenderer3d {
     }
     for (int i = 0; i < count; i++) {
       int at = order[i];
-      record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at]);
+      record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at], blendExtras, at * EXTRA_FLOATS);
     }
   }
 
@@ -982,7 +1002,7 @@ public final class FlixelRenderer3d {
     };
   }
 
-  private void writeObject(FlixelMatrix world) {
+  private void writeObject(FlixelMatrix world, float[] extras, int at) {
     putMatrix(objectData, 0, world);
     // The normal matrix is the inverse transpose of the model matrix, so normals stay at right angles to surfaces
     // that were stretched. Each of its three columns takes four slots in a uniform.
@@ -994,6 +1014,16 @@ public final class FlixelRenderer3d {
         objectData[16 + column * 4 + row] = Float.floatToRawIntBits(value);
       }
       objectData[16 + column * 4 + 3] = 0;
+    }
+    // The tint, then the two rows of the texture coordinate transform, each row padded to four slots.
+    for (int i = 0; i < 4; i++) {
+      objectData[28 + i] = Float.floatToRawIntBits(extras[at + i]);
+    }
+    for (int row = 0; row < 2; row++) {
+      for (int i = 0; i < 3; i++) {
+        objectData[32 + row * 4 + i] = Float.floatToRawIntBits(extras[at + 4 + row * 3 + i]);
+      }
+      objectData[32 + row * 4 + 3] = 0;
     }
   }
 

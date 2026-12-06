@@ -7,7 +7,7 @@
 //
 // Bind group 0 belongs to the renderer and is bound for every draw:
 //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
-//   binding 1: Flixel3dObject uniform (the model matrix and the normal matrix of the object being drawn)
+//   binding 1: Flixel3dObject uniform (the model and normal matrices, tint and texture transform of one draw)
 //   binding 2: Flixel3dMaterial uniform (the material's base color and alpha cutoff)
 //   binding 3: the material's texture (a white pixel when the material has none)
 //   binding 4: the sampler (from the material's filter and wrap modes)
@@ -74,6 +74,12 @@ struct Flixel3dObject {
   model: mat4x4f,
   // Turns the object's normals into world space: the inverse transpose of the model matrix.
   normal: mat3x3f,
+  // A color the base color is multiplied with for this draw only (a sprite's tint and alpha). White for models.
+  tint: vec4f,
+  // The first row of the texture coordinate transform: u = dot(uvU.xyz, vec3f(uv, 1.0)). See flixel3d_uv(...).
+  uvU: vec4f,
+  // The second row of the texture coordinate transform: v = dot(uvV.xyz, vec3f(uv, 1.0)).
+  uvV: vec4f,
 }
 
 // The material settings every material has.
@@ -112,13 +118,21 @@ fn flixel3d_vs(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
   out.position = flixelFrame.viewProjection * world;
   out.worldPosition = world.xyz;
   out.normal = flixelObject.normal * in.normal;
-  out.uv = in.uv;
+  out.uv = flixel3d_uv(in.uv);
   return out;
 }
 
-// Returns the material's base color times its texture at uv, as it appears on screen (sRGB).
+// Moves a mesh texture coordinate to the part of the texture this draw shows, such as the current frame of a
+// sprite sheet (flipped or rotated when needed). Models use the whole texture, so it returns uv unchanged for them.
+// A custom vs_main should pass its texture coordinate through this function too.
+fn flixel3d_uv(uv: vec2f) -> vec2f {
+  let p = vec3f(uv, 1.0);
+  return vec2f(dot(flixelObject.uvU.xyz, p), dot(flixelObject.uvV.xyz, p));
+}
+
+// Returns the material's base color times its texture at uv and the draw's tint, as it appears on screen (sRGB).
 fn flixel3d_base_color(uv: vec2f) -> vec4f {
-  return textureSample(flixelTexture, flixelSampler, uv) * flixelMaterial.baseColor;
+  return textureSample(flixelTexture, flixelSampler, uv) * flixelMaterial.baseColor * flixelObject.tint;
 }
 
 // Turns a color as it appears on screen (sRGB) into linear light.
