@@ -236,7 +236,7 @@ class FlixelSprite3dTest {
     sprite.setFlipX(true);
     sprite.getDrawMatrix(new FlixelCamera3d(), m);
     assertColumn(m, 3, 18f, 6f, 0f);
-    sprite.setFlipX(false).getFrameSprite().setOffset(2f, -3f);
+    sprite.setFlipX(false).setOffset(2f, -3f);
     sprite.getDrawMatrix(new FlixelCamera3d(), m);
     assertColumn(m, 3, 2f, 3f, 0f);
   }
@@ -255,7 +255,7 @@ class FlixelSprite3dTest {
     assertEquals(64, hero.getCurrentFrame().getRegionX());
     hero.update(0.1f);
     assertEquals(0, hero.getCurrentFrame().getRegionX(), "the clip loops");
-    assertSame(hero.animation, hero.getFrameSprite().animation);
+    assertSame(hero, hero.animation.getOwner());
   }
 
   @Test

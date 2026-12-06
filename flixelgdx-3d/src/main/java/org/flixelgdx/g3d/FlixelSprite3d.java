@@ -23,8 +23,10 @@
  */
 package org.flixelgdx.g3d;
 
+import org.flixelgdx.Flixel;
 import org.flixelgdx.FlixelSprite;
 import org.flixelgdx.animation.FlixelAnimationController;
+import org.flixelgdx.animation.FlixelAnimationTarget;
 import org.flixelgdx.collections.FlixelArray;
 import org.flixelgdx.file.FlixelFile;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
@@ -56,13 +58,13 @@ import java.util.Objects;
  *
  * <h2>Frames and animations</h2>
  *
- * <p>The sprite keeps a plain 2D {@link FlixelSprite} inside, which is never added to a state and never drawn by the
- * 2D renderer ({@link #getFrameSprite()}). Loading a graphic, cutting it into frames, reading a Sparrow atlas and
- * playing animations all happen on it, with the framework's own code, so they behave exactly like in 2D:
- * {@link #animation} is that sprite's {@link FlixelAnimationController}, and {@link #update(float)} advances it. The 3D
- * sprite then shows the current frame ({@link #getCurrentFrame()}), including trimmed atlas frames (placed inside
- * their untrimmed box like in 2D), frames packed rotated in their atlas, and the per-animation offsets of
- * {@code animation.addOffset(...)}.
+ * <p>The sprite is its own {@link FlixelAnimationTarget}: it holds its graphic and frames itself, and {@link #animation}
+ * is a {@link FlixelAnimationController} built for it, the same controller a 2D sprite uses. Loading a graphic, cutting
+ * it into frames, reading a Sparrow atlas and playing animations therefore behave exactly like in 2D, and
+ * {@link #update(float)} advances the animation. The sprite shows the current frame ({@link #getCurrentFrame()}),
+ * including trimmed atlas frames (placed inside their untrimmed box like in 2D), frames packed rotated in their atlas,
+ * and the per-animation offsets of {@code animation.addOffset(...)}, which are measured in pixels of the frame and
+ * turned into meters through the pixels per unit.
  *
  * <h2>Size and anchor</h2>
  *
@@ -101,7 +103,7 @@ import java.util.Objects;
  * wide, as tall as it is tall, and placed around the picture's anchor. Call it again after scaling the sprite or
  * changing its anchor or its pixels per unit.
  */
-public class FlixelSprite3d extends FlixelObject3d {
+public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTarget {
 
   /** How many pixels of a frame make one meter, unless {@link #setPixelsPerUnit(float)} says otherwise. */
   public static final float DEFAULT_PIXELS_PER_UNIT = 100f;
@@ -116,21 +118,33 @@ public class FlixelSprite3d extends FlixelObject3d {
    * The animations of this sprite, the same controller a 2D sprite has. Add clips and play them here; the sprite
    * advances it in {@link #update(float)}.
    */
-  public final FlixelAnimationController animation;
+  public final FlixelAnimationController animation = new FlixelAnimationController(this);
 
-  private final FlixelSprite frameSprite = new FlixelSprite();
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
   private final FlixelMatrix drawMatrix = new FlixelMatrix();
   private final float[] extras = new float[FlixelRenderer3d.EXTRA_FLOATS];
   private FlixelMaterial material;
   private Billboard billboard = Billboard.CYLINDRICAL;
+  @Nullable
+  private FlixelGraphic graphic;
+  // Graphics of atlases merged onto the first one, each holding one reference until it is released.
+  @Nullable
+  private FlixelArray<FlixelGraphic> secondaryGraphics;
+  @Nullable
+  private FlixelArray<FlixelFrame> atlasFrames;
+  private FlixelFrame @Nullable [][] frames;
+  @Nullable
+  private FlixelFrame currentFrame;
   private float pixelsPerUnit = DEFAULT_PIXELS_PER_UNIT;
   private float anchorX = 0.5f;
   private float anchorY;
+  private float frameOffsetX;
+  private float frameOffsetY;
 
   private boolean ownsMaterial = true;
   private boolean flipX;
   private boolean flipY;
+  private boolean antialiasing;
 
   /** Creates a sprite at the origin with no graphic. It draws nothing until a graphic is loaded. */
   public FlixelSprite3d() {
@@ -146,7 +160,6 @@ public class FlixelSprite3d extends FlixelObject3d {
    */
   public FlixelSprite3d(float x, float y, float z) {
     super(x, y, z);
-    animation = frameSprite.ensureAnimation();
     material = createMaterial(FlixelShader3d.unlit());
   }
 
@@ -192,8 +205,9 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d loadGraphic(@NotNull FlixelFile file) {
-    frameSprite.loadGraphic(Objects.requireNonNull(file, "The graphic file cannot be null."));
-    return afterLoad();
+    FlixelGraphic loaded = acquire(file);
+    FlixelTexture texture = loaded.getTexture();
+    return loadGraphic(loaded, texture.getWidth(), texture.getHeight());
   }
 
   /**
@@ -203,8 +217,8 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d loadGraphic(@NotNull FlixelGraphic graphic) {
-    frameSprite.loadGraphic(Objects.requireNonNull(graphic, "The graphic cannot be null."));
-    return afterLoad();
+    FlixelTexture texture = Objects.requireNonNull(graphic, "The graphic cannot be null.").getTexture();
+    return loadGraphic(graphic, texture.getWidth(), texture.getHeight());
   }
 
   /**
@@ -216,8 +230,8 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d loadGraphic(@NotNull FlixelFile file, int frameWidth) {
-    frameSprite.loadGraphic(Objects.requireNonNull(file, "The graphic file cannot be null."), frameWidth);
-    return afterLoad();
+    FlixelGraphic loaded = acquire(file);
+    return loadGraphic(loaded, frameWidth, loaded.getTexture().getHeight());
   }
 
   /**
@@ -231,8 +245,7 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d loadGraphic(@NotNull FlixelFile file, int frameWidth, int frameHeight) {
-    frameSprite.loadGraphic(Objects.requireNonNull(file, "The graphic file cannot be null."), frameWidth, frameHeight);
-    return afterLoad();
+    return loadGraphic(acquire(file), frameWidth, frameHeight);
   }
 
   /**
@@ -244,8 +257,15 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d loadGraphic(@NotNull FlixelGraphic graphic, int frameWidth, int frameHeight) {
-    frameSprite.loadGraphic(Objects.requireNonNull(graphic, "The graphic cannot be null."), frameWidth, frameHeight);
-    return afterLoad();
+    FlixelFrame[][] grid = splitFrames(Objects.requireNonNull(graphic, "The graphic cannot be null.").getTexture(),
+        frameWidth, frameHeight);
+    replaceGraphic(graphic);
+    frames = grid;
+    atlasFrames = null;
+    currentFrame = grid[0][0];
+    animation.clear();
+    setAntialiasing(antialiasing);
+    return updateHitbox();
   }
 
   /**
@@ -266,7 +286,7 @@ public class FlixelSprite3d extends FlixelObject3d {
    */
   public @NotNull FlixelSprite3d loadSparrowAtlas(@NotNull FlixelFile file) {
     animation.addSparrowFrames(Objects.requireNonNull(file, "The atlas file cannot be null."));
-    return afterLoad();
+    return updateHitbox();
   }
 
   /**
@@ -278,9 +298,60 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d loadFrames(@NotNull FlixelGraphic graphic, @NotNull FlixelArray<FlixelFrame> frames) {
-    frameSprite.applySparrowAtlas(Objects.requireNonNull(graphic, "The graphic cannot be null."),
-        Objects.requireNonNull(frames, "The frames cannot be null."));
-    return afterLoad();
+    applySparrowAtlas(graphic, frames);
+    return this;
+  }
+
+  /**
+   * Replaces the sprite's frames with a newly loaded atlas and shows its first frame. Called by {@link #animation}
+   * when the first atlas is loaded; game code uses {@link #loadSparrowAtlas(FlixelFile)} or
+   * {@link #loadFrames(FlixelGraphic, FlixelArray)} instead.
+   *
+   * <p>The sprite takes over the reference its loader retained on {@code newGraphic}, releases the graphics it held
+   * before, clears its animations and sizes its hitbox to the first frame. An empty atlas shows nothing.
+   *
+   * @param newGraphic The graphic backing {@code parsedFrames}, already retained by its loader.
+   * @param parsedFrames The parsed atlas frames, which may be empty. The sprite keeps this array.
+   */
+  @Override
+  public void applySparrowAtlas(@NotNull FlixelGraphic newGraphic, @NotNull FlixelArray<FlixelFrame> parsedFrames) {
+    Objects.requireNonNull(newGraphic, "The graphic cannot be null.");
+    Objects.requireNonNull(parsedFrames, "The frames cannot be null.");
+    replaceGraphic(newGraphic);
+    atlasFrames = parsedFrames;
+    frames = null;
+    currentFrame = parsedFrames.isEmpty() ? null : parsedFrames.first();
+    animation.clear();
+    setAntialiasing(antialiasing);
+    updateHitbox();
+  }
+
+  /**
+   * Adds the frames of another atlas to the ones the sprite already has, keeping its clips and the frame it shows.
+   * Called by {@link #animation} when another atlas is loaded onto a sprite that has one.
+   *
+   * <p>The sprite takes over the reference its loader retained on {@code newGraphic} and releases it when the sprite
+   * is destroyed or loads a new graphic, so the merged sheet's texture stays loaded while its frames can be shown.
+   *
+   * @param newGraphic The graphic backing {@code parsedFrames}, already retained by its loader.
+   * @param parsedFrames The frames to append, which may be empty.
+   */
+  @Override
+  public void mergeSparrowAtlas(@NotNull FlixelGraphic newGraphic, @NotNull FlixelArray<FlixelFrame> parsedFrames) {
+    Objects.requireNonNull(newGraphic, "The graphic cannot be null.");
+    Objects.requireNonNull(parsedFrames, "The frames cannot be null.");
+    if (secondaryGraphics == null) {
+      secondaryGraphics = new FlixelArray<>(2);
+    }
+    secondaryGraphics.add(newGraphic);
+    if (newGraphic.isLoaded()) {
+      newGraphic.getTexture().setSmooth(antialiasing);
+    }
+    if (atlasFrames == null) {
+      atlasFrames = parsedFrames;
+    } else {
+      atlasFrames.addAll(parsedFrames);
+    }
   }
 
   /**
@@ -306,7 +377,7 @@ public class FlixelSprite3d extends FlixelObject3d {
     if (!visible || scene == null || !getDrawMatrix(scene.getCamera(), drawMatrix)) {
       return;
     }
-    FlixelFrame frame = frameSprite.getCurrentFrame();
+    FlixelFrame frame = currentFrame;
     FlixelTexture texture = frame.getTexture();
     // A sprite whose frames come from several sheets switches textures with its frame.
     if (material.getTexture() != texture) {
@@ -333,7 +404,7 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return {@code false} when the sprite has no frame to show.
    */
   public boolean getDrawMatrix(@NotNull FlixelCamera3d camera, @NotNull FlixelMatrix out) {
-    FlixelFrame frame = frameSprite.getCurrentFrame();
+    FlixelFrame frame = currentFrame;
     if (frame == null || frame.originalWidth <= 0 || frame.originalHeight <= 0) {
       return false;
     }
@@ -342,8 +413,8 @@ public class FlixelSprite3d extends FlixelObject3d {
     int regionWidth = frame.rotated ? frame.getRegionHeight() : frame.getRegionWidth();
     int regionHeight = frame.rotated ? frame.getRegionWidth() : frame.getRegionHeight();
     // Where the region sits in its untrimmed box, in pixels from the box's top-left corner (y down), like in 2D.
-    float left = FlixelFrame.regionInsetX(sourceWidth, regionWidth, frame.offsetX, flipX) - frameSprite.getOffsetX();
-    float top = FlixelFrame.regionInsetY(sourceHeight, regionHeight, frame.offsetY, flipY) - frameSprite.getOffsetY();
+    float left = FlixelFrame.regionInsetX(sourceWidth, regionWidth, frame.offsetX, flipX) - frameOffsetX;
+    float top = FlixelFrame.regionInsetY(sourceHeight, regionHeight, frame.offsetY, flipY) - frameOffsetY;
     // The same rectangle in meters, from the anchor, with y up.
     float ppu = pixelsPerUnit;
     float quadX = (left - anchorX * sourceWidth) / ppu;
@@ -463,7 +534,7 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d updateHitbox() {
-    FlixelFrame frame = frameSprite.getCurrentFrame();
+    FlixelFrame frame = currentFrame;
     if (frame == null) {
       return setHitbox(0f, 0f, 0f);
     }
@@ -473,13 +544,74 @@ public class FlixelSprite3d extends FlixelObject3d {
   }
 
   /**
-   * Destroys the sprite: releases its graphic, clears its animations and destroys the material it owns. A material
-   * set with {@link #setMaterial(FlixelMaterial)} is left alone, because it may be shared.
+   * Fits the hitbox to the frame being shown, through {@link #updateHitbox()}.
+   *
+   * <p>{@link #animation} calls this when an atlas clip starts, so the hitbox follows whichever clip is playing.
+   */
+  @Override
+  public void fitHitboxToFrame() {
+    updateHitbox();
+  }
+
+  /**
+   * Centers the picture on the hitbox, using the untrimmed size of {@code frame}. {@link #animation} calls this from
+   * {@code animation.centerOffsets(...)} with the current frame.
+   *
+   * <p>A 3D sprite places both its picture and its hitbox around its anchor, so this works in the sprite's own
+   * units: the hitbox (in meters) is measured in pixels of the frame from the anchor, through the pixels per unit
+   * and the scale, and the offset ({@link #setOffset(float, float)}) is set so the middle of the frame's untrimmed box
+   * lands on the middle of the hitbox. With a hitbox from {@link #updateHitbox()}, which already surrounds the
+   * untrimmed box, the offset becomes {@code (0, 0)}. Nothing changes while the x or y scale is zero.
+   *
+   * <p>With {@code adjustPosition}, the picture stays where it was in the world, and the sprite (with its hitbox)
+   * moves along the x and y axes of its parent instead, so the hitbox ends up centered on the picture. The move
+   * follows the picture exactly when the picture faces along the z axis, as an unturned sprite or a sprite seen by
+   * a camera looking along z does.
+   *
+   * @param frame The frame to center on.
+   * @param adjustPosition Whether to move the sprite instead of the picture.
+   */
+  @Override
+  public void centerOnFrame(@NotNull FlixelFrame frame, boolean adjustPosition) {
+    float scaleX = getScaleX();
+    float scaleY = getScaleY();
+    if (scaleX == 0f || scaleY == 0f) {
+      return;
+    }
+    float ppu = pixelsPerUnit;
+    float sourceWidth = frame.originalWidth;
+    float sourceHeight = frame.originalHeight;
+    // The hitbox in pixels of the frame, from the anchor, with y up. A negative scale mirrors the picture, so the
+    // hitbox's center is mirrored with it.
+    float hitWidth = getWidth() * ppu / Math.abs(scaleX);
+    float hitHeight = getHeight() * ppu / Math.abs(scaleY);
+    float hitLeft = getHitboxOffsetX() * ppu / scaleX - hitWidth * 0.5f;
+    float hitBottom = getHitboxOffsetY() * ppu / scaleY - hitHeight * 0.5f;
+    // A positive x offset moves the picture left and a positive y offset moves it up, like in 2D.
+    float x = -anchorX * sourceWidth - hitLeft + FlixelAnimationController.centeredOffset(sourceWidth, hitWidth);
+    float y = hitBottom + anchorY * sourceHeight - FlixelAnimationController.centeredOffset(sourceHeight, hitHeight);
+    if (adjustPosition) {
+      translate((x - frameOffsetX) * scaleX / ppu, (frameOffsetY - y) * scaleY / ppu, 0f);
+    }
+    setOffset(x, y);
+  }
+
+  /**
+   * Destroys the sprite: releases its graphics, clears its frames and animations and destroys the material it owns.
+   * A material set with {@link #setMaterial(FlixelMaterial)} is left alone, because it may be shared.
+   *
+   * <p>Every graphic is released once; destroying the sprite again releases nothing more.
    */
   @Override
   public void destroy() {
     super.destroy();
-    frameSprite.destroy();
+    animation.clear();
+    releaseGraphics();
+    atlasFrames = null;
+    frames = null;
+    currentFrame = null;
+    frameOffsetX = 0f;
+    frameOffsetY = 0f;
     if (ownsMaterial) {
       material.destroy();
     }
@@ -529,8 +661,47 @@ public class FlixelSprite3d extends FlixelObject3d {
     return (float) Math.sqrt(x * x + y * y + z * z);
   }
 
-  private FlixelSprite3d afterLoad() {
-    return updateHitbox();
+  private static FlixelGraphic acquire(FlixelFile file) {
+    Objects.requireNonNull(file, "The graphic file cannot be null.");
+    return Flixel.assets.<FlixelGraphic>get(file.getPath()).retain().get();
+  }
+
+  // Cuts a texture into a grid of equally sized frames, row by row from the top-left, like a 2D sprite. It only runs
+  // while a graphic loads, never every frame.
+  @SuppressWarnings("jlint:hot-path-allocation")
+  private static FlixelFrame[][] splitFrames(FlixelTexture texture, int frameWidth, int frameHeight) {
+    int columns = Math.max(1, texture.getWidth() / Math.max(1, frameWidth));
+    int rows = Math.max(1, texture.getHeight() / Math.max(1, frameHeight));
+    FlixelFrame[][] out = new FlixelFrame[rows][];
+    for (int i = 0; i < rows; i++) {
+      FlixelFrame[] row = new FlixelFrame[columns];
+      for (int j = 0; j < columns; j++) {
+        row[j] = new FlixelFrame(texture, j * frameWidth, i * frameHeight, frameWidth, frameHeight);
+      }
+      out[i] = row;
+    }
+    return out;
+  }
+
+  // Lets go of every graphic the sprite holds and takes over the caller's reference to the new one.
+  private void replaceGraphic(FlixelGraphic newGraphic) {
+    releaseGraphics();
+    graphic = newGraphic;
+  }
+
+  // Releases the reference the sprite holds on each of its graphics, exactly once.
+  private void releaseGraphics() {
+    FlixelArray<FlixelGraphic> secondary = secondaryGraphics;
+    if (secondary != null) {
+      for (int i = 0; i < secondary.getSize(); i++) {
+        secondary.get(i).release();
+      }
+      secondaryGraphics = null;
+    }
+    if (graphic != null) {
+      graphic.release();
+      graphic = null;
+    }
   }
 
   private FlixelMaterial createMaterial(FlixelShader3d shader) {
@@ -843,17 +1014,20 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return This sprite, for chaining.
    */
   public @NotNull FlixelSprite3d setAntialiasing(boolean antialiasing) {
-    frameSprite.setAntialiasing(antialiasing);
+    this.antialiasing = antialiasing;
+    if (graphic != null && graphic.isLoaded()) {
+      graphic.getTexture().setSmooth(antialiasing);
+    }
+    FlixelArray<FlixelGraphic> secondary = secondaryGraphics;
+    if (secondary != null) {
+      for (int i = 0; i < secondary.getSize(); i++) {
+        FlixelGraphic merged = secondary.get(i);
+        if (merged.isLoaded()) {
+          merged.getTexture().setSmooth(antialiasing);
+        }
+      }
+    }
     return this;
-  }
-
-  /**
-   * Returns whether the sprite asks for smooth sampling, like {@link FlixelSprite#isAntialiasing()}.
-   *
-   * @return {@code true} for smooth pixels.
-   */
-  public boolean isAntialiasing() {
-    return frameSprite.isAntialiasing();
   }
 
   /**
@@ -920,8 +1094,9 @@ public class FlixelSprite3d extends FlixelObject3d {
    *
    * @return The current frame, or {@code null} before a graphic is loaded.
    */
+  @Override
   public @Nullable FlixelFrame getCurrentFrame() {
-    return frameSprite.getCurrentFrame();
+    return currentFrame;
   }
 
   /**
@@ -930,7 +1105,7 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return The width in pixels, or {@code 0} without a frame.
    */
   public float getFrameWidth() {
-    return frameSprite.getFrameWidth();
+    return currentFrame != null ? currentFrame.originalWidth : 0f;
   }
 
   /**
@@ -939,7 +1114,7 @@ public class FlixelSprite3d extends FlixelObject3d {
    * @return The height in pixels, or {@code 0} without a frame.
    */
   public float getFrameHeight() {
-    return frameSprite.getFrameHeight();
+    return currentFrame != null ? currentFrame.originalHeight : 0f;
   }
 
   /**
@@ -961,24 +1136,58 @@ public class FlixelSprite3d extends FlixelObject3d {
   }
 
   /**
+   * Returns the frames of the sprite's atlas, including the frames of atlases merged onto it.
+   *
+   * @return The atlas frames, or {@code null} when the sprite shows a sprite sheet or nothing.
+   */
+  @Override
+  public @Nullable FlixelArray<FlixelFrame> getAtlasRegions() {
+    return atlasFrames;
+  }
+
+  /**
+   * Returns the grid of frames cut from the sprite sheet.
+   *
+   * @return The frames indexed {@code [row][column]}, or {@code null} when the sprite shows an atlas or nothing.
+   */
+  @Override
+  public FlixelFrame @Nullable [][] getFrames() {
+    return frames;
+  }
+
+  /**
+   * Shows a frame. {@link #animation} calls this when the displayed keyframe changes.
+   *
+   * @param frame The frame to show, or {@code null} to show nothing.
+   */
+  @Override
+  public void setCurrentFrameForAnimation(@Nullable FlixelFrame frame) {
+    currentFrame = frame;
+  }
+
+  /**
+   * Sets how far the picture is drawn from where it would be, in pixels of the frame, like a 2D sprite's offset. A
+   * positive {@code x} moves the picture left and a positive {@code y} moves it up; the pixels become meters through
+   * {@link #getPixelsPerUnit()} and the scale.
+   *
+   * <p>{@code animation.addOffset(...)} sets it for you each time a clip starts.
+   *
+   * @param x The horizontal offset, in pixels.
+   * @param y The vertical offset, in pixels.
+   */
+  @Override
+  public void setOffset(float x, float y) {
+    frameOffsetX = x;
+    frameOffsetY = y;
+  }
+
+  /**
    * Returns the graphic the sprite's frames come from.
    *
    * @return The graphic, or {@code null} before one is loaded.
    */
   public @Nullable FlixelGraphic getGraphic() {
-    return frameSprite.getGraphic();
-  }
-
-  /**
-   * Returns the 2D sprite that holds this sprite's graphic, frames and animations.
-   *
-   * <p>It is never drawn: do not add it to a state. Use it with framework code that expects a 2D sprite, for example
-   * an atlas loader, or {@link FlixelAnimationController#addSparrowFrames(FlixelFile)} through {@link #animation}.
-   *
-   * @return The inner 2D sprite.
-   */
-  public @NotNull FlixelSprite getFrameSprite() {
-    return frameSprite;
+    return graphic;
   }
 
   /**
@@ -997,6 +1206,15 @@ public class FlixelSprite3d extends FlixelObject3d {
    */
   public @NotNull FlixelColor getColor() {
     return color;
+  }
+
+  /**
+   * Returns whether the sprite asks for smooth sampling, like {@link FlixelSprite#isAntialiasing()}.
+   *
+   * @return {@code true} for smooth pixels.
+   */
+  public boolean isAntialiasing() {
+    return antialiasing;
   }
 
   public boolean isFlipX() {
@@ -1031,6 +1249,14 @@ public class FlixelSprite3d extends FlixelObject3d {
 
   public float getAnchorY() {
     return anchorY;
+  }
+
+  public float getOffsetX() {
+    return frameOffsetX;
+  }
+
+  public float getOffsetY() {
+    return frameOffsetY;
   }
 
   /** How a {@link FlixelSprite3d} turns toward the camera. */
