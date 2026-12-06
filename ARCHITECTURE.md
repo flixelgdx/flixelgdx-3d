@@ -1,0 +1,114 @@
+# Project Structure
+
+FlixelGDX 3D is the 3D extension for [FlixelGDX](https://github.com/flixelgdx/flixelgdx). This page explains how
+it is put together and why.
+
+> [!NOTE]
+> The extension is in its first phase: the repository and build are set up, but no 3D code exists yet. Everything
+> under [The plan](#the-plan) is the agreed design, not a description of working code.
+
+The extension depends on the framework; nothing in the framework depends on the extension. That one-way
+relationship is why it lives in its own repository.
+
+## Modules
+
+- **`flixelgdx-3d`**: The only module. Its root package is `org.flixelgdx.g3d` (`3d` cannot start a Java
+  identifier, so the package uses `g3d`). It depends on:
+  - `flixelgdx-core` as an `api` dependency, because the extension's public types extend and accept the
+    framework's types (`IFlixelBasic`, `FlixelBatch`, `FlixelFile`, and so on).
+  - `flixelgdx-gpu` as an `implementation` dependency, because drawing 3D needs the framework's WebGPU renderer,
+    but games should not have to see its types through this extension.
+
+  It never depends on a platform backend (`flixelgdx-desktop`, `flixelgdx-html5`, `flixelgdx-android`), so the
+  same jar works on every platform. Full rigid-body physics, if it comes, will be a separate optional module.
+
+## The plan
+
+### A 3D scene is a 2D object
+
+Think of a `FlixelScene3d` as a TV screen hanging on the wall of a 2D room. The 3D world plays inside the TV, and
+the room does not care what is on screen: it can move the TV, cover part of it with a sticky note (a 2D HUD), or
+look at it through a different camera.
+
+In code, that means:
+
+1. `FlixelScene3d` is a normal 2D object that is added to a state like a sprite.
+2. Each frame it renders its 3D children into its own color target and depth target.
+3. It then draws the color target through the 2D batch, like a sprite drawing its texture.
+
+Because the result goes through the 2D batch, a scene works with the framework's cameras, shaders, substates and 2D
+HUDs with no special cases. The extension also reuses the framework's lifecycle (`create`, `update`, `draw`,
+`destroy`), managers, assets, tweens, timers, input, audio and debugger instead of building 3D copies of them.
+
+### Object model
+
+The 3D types mirror the 2D hierarchy, so a FlixelGDX developer already knows how they behave:
+
+| 2D (framework)   | 3D (this extension) | What it adds                                             |
+|------------------|---------------------|----------------------------------------------------------|
+| `IFlixelBasic`   | `IFlixelBasic3d`    | Extends `IFlixelBasic`; the contract every 3D object has. |
+| `FlixelBasic`    | `FlixelBasic3d`     | The default implementation of that contract.             |
+| `FlixelObject`   | `FlixelObject3d`    | Position, rotation (a quaternion), scale and velocity.   |
+| `FlixelSprite`   | `FlixelModel`       | A 3D object drawn from a mesh.                           |
+|                  | `FlixelSprite3d`    | A flat sprite placed in 3D space.                        |
+
+3D objects are only added to a `FlixelScene3d`, which only accepts `IFlixelBasic3d`. If a 3D object ends up in a 2D
+state anyway, `FlixelBasic3d.draw(FlixelBatch)` warns once in debug mode, so the mistake never shows up as an object
+that is silently invisible.
+
+### Coordinates and units
+
+3D space is **y-up and right-handed, and 1 unit is 1 meter**. This matches glTF, so models load without converting
+axes or scale. The 2D framework stays y-down; the two systems meet only where the scene's result is drawn into the
+2D world.
+
+Transforms are changed through setters and read through getters, like `FlixelObject` (`setPosition(x, y, z)`,
+`getX()`, `rotate(...)`, `lookAt(...)`). That way the object knows when something changed and only rebuilds its
+model matrix then. Rotation is stored as a quaternion. Methods that take degrees use the plain name, and methods
+that take radians add a `Rad` suffix (`rotate(...)` and `rotateRad(...)`).
+
+### Rendering and shaders
+
+The extension draws with the same WebGPU renderer as the framework (WebGPU through jwebgpu on desktop, Android and the
+web, with no WebGL fallback), so it supports exactly the platforms the framework supports.
+
+Shaders are WGSL, like the framework's. 3D shaders live in a `shaders/3d/` subfolder and use the extension's own
+preamble instead of the framework's 2D sprite preamble, because a 3D vertex carries different data (3D positions,
+normals, and so on) than a 2D sprite vertex. The preamble is planned to ship at `META-INF/shaders/preambles/3d.wgsl`.
+
+### Physics
+
+Physics starts with **arcade physics**, the same idea as the framework's 2D physics: velocity, drag, box overlap and
+raycasts. Queries fill reusable result objects (for example `raycastScreen(x, y, hit)`), so they create no garbage.
+Full rigid-body physics may come later as an optional module.
+
+### Planned phases
+
+1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, glTF loading, basic materials, depth,
+   culling, and arcade physics.
+2. **Stylized track**: billboard sprites, toon shading, and retro looks.
+3. **Realistic track**: PBR, shadows, skinning, and instancing.
+
+## Build system
+
+The build uses **Gradle** with the **Kotlin DSL**, set up the same way as the framework's.
+
+- **`settings.gradle.kts`**: Declares the module and the repositories. If a `../flixelgdx` checkout sits next to
+  this repository, it is included as a composite build, so the extension builds against the local framework
+  source instead of a published version (see [COMPILING.md](COMPILING.md)).
+- **`build.gradle.kts`**: The root aggregator. It registers the `javadocAll` task and nothing else.
+- **`build-logic/`**: Convention plugins for the Java 25 toolchain, Spotless, jlint, Javadoc settings, and Maven
+  Central publishing.
+- **`gradle/libs.versions.toml`**: Every dependency version, including the framework version the extension targets.
+- **`jlint.yml`**: The code quality rules, following the framework's conventions. `jlint-baseline.yml` holds accepted
+  findings and starts empty.
+
+`./gradlew test` runs the unit tests and then checks with [JaCoCo](https://www.jacoco.org/jacoco/) that they cover
+at least 70% of the lines and 60% of the branches. While the module only holds `package-info.java`, the tests,
+coverage check and Javadoc have nothing to run on, so they are skipped. Once the first class is added, the build
+fails until it has tests (the `requireTests` task) and until they meet the coverage floor.
+
+## GitHub integration
+
+[`.github/`](.github) holds the CI workflow (formatting, jlint, Javadoc, tests, and build on every push), the
+publish workflow (runs when a `v*` tag is pushed), and the release note categories.
