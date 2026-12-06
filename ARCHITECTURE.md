@@ -307,12 +307,16 @@ its world matrix; `drawMesh(...)` without the flag works it out from the matrix 
 
 `FlixelSprite3d` is a flat picture in the 3D world. It reuses the framework's 2D pieces instead of copying them:
 
-- **Frames and animations.** The sprite holds a plain 2D `FlixelSprite` that is never added to a state or drawn
-  (`getFrameSprite()`). `loadGraphic(...)`, `loadSparrowAtlas(...)` and `loadFrames(...)` load into it with the
-  framework's own code, `animation` is its `FlixelAnimationController` (the controller needs a 2D sprite as its
-  owner, which is why the inner sprite exists), and `update(...)` advances it. The 3D sprite reads the current
-  `FlixelFrame` and places it exactly like the 2D renderer does: trimmed frames sit inside their untrimmed box,
-  flips mirror around that box, and per-animation offsets apply.
+- **Frames and animations.** The sprite implements the framework's `FlixelAnimationTarget`, so it holds its own
+  graphic, grid frames and atlas frames, and `animation` is a `FlixelAnimationController` built for it, the same
+  controller a 2D sprite uses; `update(...)` advances it. `loadGraphic(...)` cuts a sheet into a grid like a 2D
+  sprite, and `loadSparrowAtlas(...)` and `loadFrames(...)` install an atlas; a second Sparrow atlas is merged onto
+  the first, so one sprite can play clips from several sheets. The sprite takes over one reference to each graphic
+  it is given and releases it exactly once, when a new graphic replaces it or the sprite is destroyed. It places the
+  current `FlixelFrame` exactly like the 2D renderer does: trimmed frames sit inside their untrimmed box, flips
+  mirror around that box, and per-animation offsets (`setOffset(...)`, in pixels of the frame) move the picture,
+  turned into meters through the pixels per unit. Atlas clips fit the 3D hitbox to their frame, and
+  `animation.centerOffsets(...)` centers the picture on the hitbox, both measured from the anchor.
 - **Size and anchor.** The frame's pixels become meters through `getPixelsPerUnit()` (100 by default), then the
   object's scale. The anchor (`setAnchor(x, y)`, fractions of the untrimmed frame from its bottom-left) sits on the
   position; it starts at the bottom center, so a character stands on the floor. `updateHitbox()` (run when a graphic
