@@ -4,8 +4,8 @@ FlixelGDX 3D is the 3D extension for [FlixelGDX](https://github.com/flixelgdx/fl
 it is put together and why.
 
 > [!NOTE]
-> The extension is in its first phase. The 3D math and the 3D object hierarchy exist (see
-> [What exists today](#what-exists-today)); nothing can be drawn yet. Everything else under [The plan](#the-plan) is
+> The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene and its renderer exist (see
+> [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
 The extension depends on the framework; nothing in the framework depends on the extension. That one-way
@@ -41,8 +41,8 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
 
 ### 3D objects (`org.flixelgdx.g3d`)
 
-- **`IFlixelBasic3d`**: extends `IFlixelBasic` and marks a type as a 3D object. It adds no methods yet; the 3D draw
-  call comes with the renderer.
+- **`IFlixelBasic3d`**: extends `IFlixelBasic` and marks a type as a 3D object. It adds the 3D draw call,
+  `draw3d(FlixelRenderer3d renderer)`, the 3D twin of `draw(FlixelBatch)`.
 - **`FlixelBasic3d`**: lifecycle flags, kill and revive, and destroy, like `FlixelBasic`. Its `draw(FlixelBatch)`
   logs one warning per class in debug mode (`Flixel.isDebugMode()`), because reaching it means the object was added
   to a 2D state or group.
@@ -52,7 +52,106 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
   matrix is its parent's world matrix times its own local matrix, and moving a parent marks all of its descendants
   dirty without allocating. Parenting does not update or draw the child; it still belongs in a scene or group.
 - **`FlixelGroup3d`**: a group of `IFlixelBasic3d` members that is itself a 3D object. It stores its members in the
-  framework's `FlixelGroup`, so it behaves like a 2D group (add, remove, recycle, max size).
+  framework's `FlixelGroup`, so it behaves like a 2D group (add, remove, recycle, max size), and it passes
+  `draw3d(...)` on to the members that exist and are visible.
+- **`FlixelModel`**: a `FlixelObject3d` drawn from a `FlixelMesh` with a `FlixelMaterial`. Its fluent transform
+  setters are overridden with the `FlixelModel` return type, so chains stay typed. Destroying a model does not
+  destroy its mesh or material, because they may be shared.
+- **`FlixelCamera3d`**: a `FlixelObject3d` that looks down its own `-z` axis. It is perspective (field of view in
+  degrees, or radians with the `Rad` methods) or orthographic (a height in meters), its aspect ratio comes from the
+  scene, and its own `lookAt(...)` points the lens (not the back) at the target. The view (the inverse of its world
+  matrix), the projection and their product are cached and rebuilt only after a change, and the projection uses
+  `Flixel.graphics.isDepthZeroToOne()`.
+- **`FlixelLight`**: a directional light (direction, color, intensity, on or off). Its `Type` enum has only
+  `DIRECTIONAL` today; point and spot lights will be new values with their own settings, and the uniform layout
+  already reserves a position, a range and a cone for them.
+
+### Rendering (`org.flixelgdx.g3d`)
+
+- **`FlixelScene3d`**: the entry point, described below.
+- **`FlixelMesh`**: interleaved vertices (position, normal, texture coordinate; 32 bytes each) and 32-bit triangle
+  indices, uploaded once to two GPU buffers and kept in memory to upload again after a device loss. `box(...)`,
+  `plane(...)` and `sphere(...)` build the built-in shapes on the CPU: y-up, right-handed, counterclockwise front
+  faces, unit normals pointing out, and texture coordinates from the top-left.
+- **`FlixelShader3d`**: one WGSL file put after the 3D preamble. The built-in `unlit()` and `lit()` shaders are
+  shared; `load(FlixelFile)` reads a custom one, usually from `shaders/3d/`. The uniform struct at
+  `@group(1) @binding(0)` is laid out with the framework's `FlixelWgslLayout`, the same parser 2D shaders use.
+- **`FlixelMaterial`**: a shader plus a base color, an optional texture (`setTexture(...)`, or `loadTexture(...)`
+  through `Flixel.assets`), double-sided drawing, and its own copy of the shader's uniforms, set by name with
+  `setUniform(...)` (stored in the framework's `FlixelUniformBuffer`).
+- **`FlixelRenderer3d`**: the object `draw3d(...)` receives. `drawMesh(mesh, material, worldMatrix)` records one
+  draw. There is one renderer for the game.
+- **`FlixelWgsl3d`**: the 3D shader contract: the preamble text and the sizes and names the renderer and the shader
+  plugin agree on.
+
+```java
+FlixelScene3d scene = new FlixelScene3d(); // Fills the game.
+scene.getCamera().setPosition(0f, 2f, 5f).lookAt(0f, 0f, 0f);
+scene.add(new FlixelModel(FlixelMesh.sphere(1f), FlixelMaterial.lit(FlixelColor.WHITE)));
+scene.add(new FlixelModel(FlixelMesh.plane(10f, 10f), FlixelMaterial.unlit(FlixelColor.GRAY), 0f, -1f, 0f));
+add(scene);
+```
+
+#### How a frame flows
+
+1. **Update.** The state updates the scene like any 2D object. `FlixelScene3d.update(...)` runs its own 2D motion,
+   then its camera's, then its 3D children's.
+2. **Render, once per frame.** The first scene that is created adds a small manager to `Flixel.managers`. Its
+   order is `FlixelManager.ORDER_RENDER - 50`, so its draw hook runs before the render manager draws any 2D camera.
+   When `Flixel.graphics` is the framework's WebGPU renderer and a frame is being recorded, it calls
+   `beginExternalPass()` to borrow the frame's command encoder, records one render pass per scene that should be
+   rendered, and calls `endExternalPass()` in a `finally` block, so the encoder is always given back. For each
+   scene it:
+   1. makes sure its color target (a framework render target, `RGBA8_UNORM`, sized to the scene's size times the
+      render scale) and its depth target (`DEPTH24_PLUS`) match that size, recreating both when it changed;
+   2. writes the frame uniform (camera, ambient color, lights) into the uniform ring;
+   3. opens a pass that clears the color target to the background color and the depth target to 1;
+   4. calls `draw3d(...)` on every child that exists and is visible, which ends up in `drawMesh(...)`;
+   5. ends the pass, even when a child throws.
+3. **Draw.** During the camera passes, `FlixelScene3d.draw(FlixelBatch)` only draws its color target through the 2D
+   batch (with its tint, angle and scroll factor), like a sprite draws its texture. Two cameras showing the scene
+   draw the same image; the scene is not rendered twice.
+
+A scene is rendered when it exists, is visible, has a size, and was drawn by a 2D camera in the last two frames (or
+was just created). A scene in a hidden state therefore stops costing GPU time, and wakes up the next frame after a
+camera draws it again. When `Flixel.graphics` is not the WebGPU renderer (tests, headless runs), the manager does
+nothing and the scene draws nothing.
+
+#### GPU resources and the shader contract
+
+The 3D preamble (`FlixelWgsl3d.PREAMBLE`, also shipped as `META-INF/shaders/preambles/3d.wgsl` with
+`3d.properties`, so the shader plugin can check files in `shaders/3d/` at build time) defines two bind groups,
+mirroring the 2D contract:
+
+| Group / binding | Name | What | How it is bound |
+|-----------------|------|------|-----------------|
+| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights (736 bytes) | Uniform ring, dynamic offset per scene |
+| 0 / 1 | `flixelObject` | Model matrix and normal matrix (112 bytes) | Uniform ring, dynamic offset per draw |
+| 0 / 2 | `flixelMaterial` | Base color (16 bytes) | The material's own small buffer, written when the color changes |
+| 0 / 3 | `flixelTexture` | The material's texture, or a white pixel | Material bind group |
+| 0 / 4 | `flixelSampler` | Nearest or linear (from the texture's smooth flag), repeating | Material bind group |
+| 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
+
+Every draw binds group 0 with two dynamic offsets (the scene's frame slice and the object's slice). The ring is one
+uniform buffer that is rewound at the start of every frame and filled front to back with slices aligned to the
+device's `minUniformBufferOffsetAlignment`; it starts at 256 KB and doubles (up to 64 MB) the frame after one did not
+fit. Nothing else is created while drawing:
+
+- **Pipelines** are cached by a number built from the shader, the vertex layout, the color and depth formats, and
+  the culling mode.
+- **Bind groups** are built once per material and rebuilt only when its texture view, its sampler or the ring
+  buffer changes.
+- **Meshes** are uploaded once. Materials upload their base color and uniforms only when they change, so a
+  material holds one set of values per frame.
+- After a device loss everything is rebuilt from the data kept in memory, the next time it is drawn.
+
+**Colors** follow the 2D renderer: every color (textures, base colors, light and ambient colors, the targets) is
+stored as it appears on screen (sRGB) in `RGBA8_UNORM`, and `fs_main` returns such a color with straight alpha. The
+lit shader converts to linear light with `flixel3d_to_linear(...)`, lights with `flixel3d_light(...)` and converts
+back with `flixel3d_to_srgb(...)`, so lighting adds up correctly without changing the framework's formats.
+
+There is **no MSAA** yet: the scene targets have one sample, like the framework's render targets. Materials are
+**opaque**: they write their color without blending, and transparency sorting comes later.
 
 ## The plan
 
@@ -67,6 +166,12 @@ In code, that means:
 1. `FlixelScene3d` is a normal 2D object that is added to a state like a sprite.
 2. Each frame it renders its 3D children into its own color target and depth target.
 3. It then draws the color target through the 2D batch, like a sprite drawing its texture.
+
+`FlixelScene3d` extends `FlixelObject`, not `FlixelSprite`. It needs a position, a size, an angle and a scroll
+factor, which `FlixelObject` has, but a sprite's graphic, frames and animation do not fit a texture that is
+recreated whenever the size or the render scale changes, and whose pixel size (the size times the render scale)
+differs from the size it is drawn at. The scene adds the few display settings it needs itself: a tint (with alpha)
+and smooth or sharp scaling.
 
 Because the result goes through the 2D batch, a scene works with the framework's cameras, shaders, substates and 2D
 HUDs with no special cases. The extension also reuses the framework's lifecycle (`create`, `update`, `draw`,
@@ -106,7 +211,8 @@ web, with no WebGL fallback), so it supports exactly the platforms the framework
 
 Shaders are WGSL, like the framework's. 3D shaders live in a `shaders/3d/` subfolder and use the extension's own
 preamble instead of the framework's 2D sprite preamble, because a 3D vertex carries different data (3D positions,
-normals, and so on) than a 2D sprite vertex. The preamble is planned to ship at `META-INF/shaders/preambles/3d.wgsl`.
+normals, and so on) than a 2D sprite vertex. The preamble ships at `META-INF/shaders/preambles/3d.wgsl` (see
+[GPU resources and the shader contract](#gpu-resources-and-the-shader-contract)).
 
 ### Physics
 
@@ -116,8 +222,8 @@ Full rigid-body physics may come later as an optional module.
 
 ### Planned phases
 
-1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, glTF loading, basic materials, depth,
-   culling, and arcade physics.
+1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials and depth (all done), then
+   glTF loading, culling, transparency sorting, and arcade physics.
 2. **Stylized track**: billboard sprites, toon shading, and retro looks.
 3. **Realistic track**: PBR, shadows, skinning, and instancing.
 
@@ -138,7 +244,9 @@ The build uses **Gradle** with the **Kotlin DSL**, set up the same way as the fr
 
 `./gradlew test` runs the unit tests and then checks with [JaCoCo](https://www.jacoco.org/jacoco/) that they cover
 at least 70% of the lines and 60% of the branches. The build also fails when the module has code but no tests (the
-`requireTests` task). The tests are headless: they need no GPU and no window.
+`requireTests` task). The tests are headless: they need no GPU and no window. The renderer's tests run on Dawn's null backend (a fake
+GPU that validates every command but draws nothing), through the `jwebgpu-ffm` test dependency and the jwebgpu
+natives of the machine running them; they are skipped on a machine jwebgpu has no Dawn library for.
 
 ## GitHub integration
 

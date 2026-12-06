@@ -12,9 +12,9 @@
 </div>
 
 > [!WARNING]
-> FlixelGDX 3D is a work in progress and **nothing can be drawn yet**. The 3D math and the 3D object hierarchy
-> exist (see [What exists today](#what-exists-today)); the scene, the renderer and everything else below are still
-> being built.
+> FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes and spheres) with simple
+> materials, a 3D camera, directional lights and a depth buffer (see [What exists today](#what-exists-today)). Model
+> loading, culling, transparency and physics are still being built.
 
 ---
 
@@ -42,12 +42,29 @@ the web), and its shaders are written in WGSL.
 - **3D objects** (`org.flixelgdx.g3d`): `IFlixelBasic3d`, `FlixelBasic3d`, `FlixelObject3d` (position, quaternion
   rotation, scale, arcade motion, cached local and world matrices, and parent/child transforms) and
   `FlixelGroup3d`.
+- **The scene and the renderer**: `FlixelScene3d`, a normal 2D object that renders its 3D children once per frame
+  into its own color and depth targets and draws the result through the 2D batch; `FlixelCamera3d` (perspective or
+  orthographic); `FlixelModel` (a mesh with a material); `FlixelMesh` with built-in boxes, planes and spheres;
+  `FlixelMaterial` with an unlit and a lit (Lambert) shader, a base color, an optional texture, and custom WGSL
+  shaders with uniforms set by name; and `FlixelLight` (directional) plus the scene's ambient color.
 
 ```java
-FlixelObject3d crate = new FlixelObject3d(0f, 0f, -5f)
-    .setScale(2f)
-    .setAngleY(45f)
-    .setVelocity(0f, 0f, 1f);
+public class PlayState extends FlixelState {
+
+  @Override
+  public void create() {
+    FlixelScene3d scene = new FlixelScene3d(); // Fills the game, like a full-screen sprite.
+    scene.setBackgroundColor(FlixelColor.NAVY);
+    scene.getCamera().setPosition(0f, 2f, 5f).lookAt(0f, 0f, 0f);
+
+    FlixelModel crate = new FlixelModel(FlixelMesh.box(1f), FlixelMaterial.lit(FlixelColor.ORANGE));
+    crate.setAngularVelocity(0f, 45f, 0f); // Spins around its up axis.
+    scene.add(crate);
+    scene.add(new FlixelModel(FlixelMesh.plane(10f, 10f), FlixelMaterial.lit(FlixelColor.GRAY), 0f, -0.5f, 0f));
+
+    add(scene); // The 3D world is now part of the 2D state.
+  }
+}
 ```
 
 ## Planned features
@@ -57,9 +74,9 @@ The work is split into a shared foundation and two tracks built on top of it.
 **Foundation**
 
 - 3D math (vectors, matrices, quaternions) that does not create garbage every frame
-- Transforms, the 3D scene, and a 3D camera
-- Meshes and glTF model loading
-- Basic materials, depth testing, and culling
+- Transforms, the 3D scene, and a 3D camera (done)
+- Meshes (done) and glTF model loading
+- Basic materials and depth testing (done), culling, and sorting for transparent objects
 - Arcade physics: velocity, drag, box overlap, and raycasts
 
 **Stylized track**
@@ -81,7 +98,7 @@ Full rigid-body physics may follow later as an optional module.
 
 ## Project navigation
 
-- **[Project Structure](ARCHITECTURE.md)**: How the extension is planned to fit together, and why.
+- **[Project Structure](ARCHITECTURE.md)**: How the extension fits together, and why.
 - **[Compiling & Testing](COMPILING.md)**: How to build the extension and test it against a local copy of the framework.
 - **[Contributing Guide](CONTRIBUTING.md)**: Coding standards and how to contribute.
 - **[Code of Conduct](CODE_OF_CONDUCT.md)**: Rules set in place for a stable open source community.

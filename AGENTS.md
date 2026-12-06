@@ -19,7 +19,8 @@ This repository is a **standalone extension**: it is pure Java and depends on `f
 Maven Central / JitPack coordinate. Runtime verification happens in a separate game project that consumes this
 extension.
 
-The extension is in its earliest phase: the 3D math and the 3D object hierarchy exist, but nothing can be drawn yet.
+The extension is in its first phase: the 3D math, the 3D object hierarchy, the scene, the camera, meshes, simple
+materials, directional lights and the renderer exist. glTF loading, culling, transparency and physics do not yet.
 See `ARCHITECTURE.md` for what exists and the planned design.
 
 ---
@@ -80,8 +81,20 @@ These rules are specific to this extension and take priority whenever a design d
 - **The API feels like FlixelGDX.** Use the same verbs (`add`, `load...`, `kill`, `revive`), fluent setters that
   return `this`, and out-parameters for queries instead of new objects (for example `raycastScreen(x, y, hit)`
   fills a reusable hit object). Loading methods take a `FlixelFile`, never a `String` path.
-- **Shaders.** 3D shaders are WGSL and live in a `shaders/3d/` subfolder. They use the extension's own preamble
-  (planned to ship at `META-INF/shaders/preambles/3d.wgsl`), not the framework's 2D sprite preamble.
+- **Shaders.** 3D shaders are WGSL and live in a `shaders/3d/` subfolder. They use the extension's own preamble,
+  not the framework's 2D sprite preamble. It ships twice: as `META-INF/shaders/preambles/3d.wgsl` with
+  `3d.properties` (read by the shader plugin at build time) and as the `FlixelWgsl3d.PREAMBLE` constant (used at run
+  time, because the web has no class path). Change both together; a unit test fails when they differ, and another
+  checks `3d.properties` against the renderer's constants.
+- **Drawing.** 3D objects draw in `draw3d(FlixelRenderer3d)`, never in `draw(FlixelBatch)`. Every GPU command is
+  recorded once per frame by the scene manager, inside the framework's external pass (`beginExternalPass()` /
+  `endExternalPass()`, always ended in a `finally` block). Nothing records GPU commands from `update(...)` or from
+  a 2D draw, and the rendering path allocates nothing: uniforms go through the ring with dynamic offsets, and
+  pipelines and bind groups are cached.
+- **Colors** are stored as they appear on screen (sRGB) in `RGBA8_UNORM`, like in the 2D renderer. Shaders that
+  light things convert to linear and back with the preamble's helpers.
+- **No GPU types in the public API.** `flixelgdx-gpu` and jwebgpu are implementation dependencies: jwebgpu and
+  `FlixelGpu*` types may appear in private and package-private members only, never in public signatures.
 - **Physics.** Arcade physics comes first: velocity, drag, box overlap and raycasts. Full rigid-body physics may
   come later as an optional module, never as a requirement of the core extension.
 
