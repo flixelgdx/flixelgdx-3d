@@ -25,9 +25,11 @@ package org.flixelgdx.g3d;
 
 import org.flixelgdx.FlixelObject;
 import org.flixelgdx.collections.FlixelArray;
+import org.flixelgdx.g3d.math.FlixelBox3;
 import org.flixelgdx.g3d.math.FlixelMatrix3d;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
 import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.g3d.physics.FlixelDirectionFlags3d;
 import org.flixelgdx.math.FlixelMath;
 import org.flixelgdx.math.FlixelMatrix;
 import org.jetbrains.annotations.NotNull;
@@ -80,7 +82,31 @@ import org.jetbrains.annotations.Nullable;
  * <h2>Arcade motion</h2>
  * <p>Like {@link FlixelObject}, each call to {@link #update(float)} applies velocity, acceleration, drag and a
  * maximum speed on each axis, in meters per second. Angular velocity works the same way in degrees per second, and
- * is added to the Euler angles each frame.
+ * is added to the Euler angles each frame. There is no world gravity: give an object a downward acceleration, such
+ * as {@code setAcceleration(0f, -9.81f, 0f)}, to make it fall.
+ *
+ * <h2>Hitbox</h2>
+ * <p>Like the width and height of a 2D object, every 3D object has a hitbox: a box with a width (x), a height (y)
+ * and a depth (z), centered on the object's position plus an offset (see
+ * {@link #setHitbox(float, float, float, float, float, float)}). Overlap and collide checks and raycasts use it. A new object has an empty hitbox (all sizes 0),
+ * so it never overlaps anything; a {@link FlixelModel} sizes its hitbox to its mesh when the mesh is set.
+ *
+ * <p>The hitbox is <b>axis-aligned</b>: its sides always stay parallel to the world's x, y and z axes, and it does
+ * not turn or scale when the object does. That keeps arcade physics cheap and predictable, the same way a 2D
+ * hitbox ignores the sprite's angle. If the object turns a lot, size the box so it covers every angle, or call
+ * {@link FlixelModel#updateHitbox()} again after turning it.
+ *
+ * <p>The hitbox is placed from the object's own position ({@link #getX()} and friends), so physics is meant for
+ * objects without a parent. Attach visual parts to a physics object, not the other way around.
+ *
+ * <h2>Collisions</h2>
+ * <p>Collisions work like the framework's 2D arcade physics. {@link #setImmovable(boolean) Immovable} objects
+ * push others but are never pushed, {@link #setElasticity(float) elasticity} makes objects bounce,
+ * {@link #setMass(float) mass} decides who wins when two bouncy objects meet, and
+ * {@link #setAllowCollisions(int) allowed sides} make, for example, one-way platforms. After a collision,
+ * {@link #isTouching(int)} and {@link #justTouched(int)} say which sides touch something, using the flags of
+ * {@link FlixelDirectionFlags3d}. The touching flags are cleared at the end of every {@link #update(float)}, so check
+ * them after colliding and before the next update.
  *
  * <p>This class is not thread safe. Its scratch math objects are shared by every instance, which is fine because the
  * game loop runs on one thread.
@@ -178,6 +204,24 @@ public class FlixelObject3d extends FlixelBasic3d {
   /** The largest angular speed around the z axis. {@link #UNLIMITED_VELOCITY} means no limit. */
   protected float maxAngularVelocityZ = UNLIMITED_VELOCITY;
 
+  /**
+   * The sides of the hitbox that may collide, as {@link FlixelDirectionFlags3d} flags. {@link FlixelDirectionFlags3d#ANY}
+   * (the default) collides on every side, and {@link FlixelDirectionFlags3d#NONE} never collides.
+   */
+  protected int allowCollisions = FlixelDirectionFlags3d.ANY;
+
+  /** The sides that touched something since the last update, as {@link FlixelDirectionFlags3d} flags. */
+  protected int touching = FlixelDirectionFlags3d.NONE;
+
+  /** The value {@link #touching} had during the previous frame. */
+  protected int wasTouching = FlixelDirectionFlags3d.NONE;
+
+  /** How bouncy the object is in a collision: {@code 0} (the default) does not bounce, {@code 1} bounces fully. */
+  protected float elasticity;
+
+  /** The mass used when two bouncy objects collide. It defaults to {@code 1}. */
+  protected float mass = 1f;
+
   private float x;
   private float y;
   private float z;
@@ -187,6 +231,12 @@ public class FlixelObject3d extends FlixelBasic3d {
   private float angleX;
   private float angleY;
   private float angleZ;
+  private float width;
+  private float height;
+  private float depth;
+  private float offsetX;
+  private float offsetY;
+  private float offsetZ;
   private final FlixelQuaternion rotation = new FlixelQuaternion();
   private final FlixelMatrix localMatrix = new FlixelMatrix();
   private final FlixelMatrix worldMatrix = new FlixelMatrix();
@@ -197,6 +247,9 @@ public class FlixelObject3d extends FlixelBasic3d {
 
   /** When {@code true}, {@link #updateMotion(float)} runs on each update. */
   protected boolean moves = true;
+
+  /** When {@code true}, collisions never move this object, but it still pushes others away. */
+  protected boolean immovable;
 
   private boolean localDirty = true;
   private boolean worldDirty = true;
@@ -225,8 +278,9 @@ public class FlixelObject3d extends FlixelBasic3d {
   }
 
   /**
-   * Remembers the current position as the last position, then applies arcade motion if {@link #getMoves()} is
-   * {@code true}.
+   * Remembers the current position as the last position, applies arcade motion if {@link #getMoves()} is
+   * {@code true}, then moves the touching flags to {@link #getWasTouching()} and clears them, like
+   * {@link FlixelObject#update(float)}.
    *
    * @param elapsed Seconds elapsed since the last frame.
    */
@@ -238,6 +292,8 @@ public class FlixelObject3d extends FlixelBasic3d {
     if (moves) {
       updateMotion(elapsed);
     }
+    wasTouching = touching;
+    touching = FlixelDirectionFlags3d.NONE;
   }
 
   /**
@@ -364,7 +420,159 @@ public class FlixelObject3d extends FlixelBasic3d {
     angularDragX = angularDragY = angularDragZ = 0f;
     maxAngularVelocityX = maxAngularVelocityY = maxAngularVelocityZ = UNLIMITED_VELOCITY;
     moves = true;
+    width = height = depth = 0f;
+    offsetX = offsetY = offsetZ = 0f;
+    allowCollisions = FlixelDirectionFlags3d.ANY;
+    touching = wasTouching = FlixelDirectionFlags3d.NONE;
+    immovable = false;
+    elasticity = 0f;
+    mass = 1f;
     markLocalDirty();
+  }
+
+  /**
+   * Sets the size of the hitbox, centered on the object's position.
+   *
+   * @param width The size on the x axis, in meters.
+   * @param height The size on the y axis, in meters.
+   * @param depth The size on the z axis, in meters.
+   * @return This object, for chaining.
+   * @see #setHitbox(float, float, float, float, float, float)
+   */
+  public @NotNull FlixelObject3d setHitbox(float width, float height, float depth) {
+    return setHitbox(width, height, depth, 0f, 0f, 0f);
+  }
+
+  /**
+   * Sets the size of the hitbox and how far its center is from the object's position.
+   *
+   * <p>The offset is useful when the object's position is not the middle of its shape, for example a character
+   * model whose origin is at its feet: {@code setHitbox(0.6f, 1.8f, 0.6f, 0f, 0.9f, 0f)} puts a 1.8 meter tall box
+   * on top of the feet. The box stays axis-aligned whatever the object's rotation (see the class description).
+   *
+   * @param width The size on the x axis, in meters.
+   * @param height The size on the y axis, in meters.
+   * @param depth The size on the z axis, in meters.
+   * @param offsetX How far the center of the box is from the position on the x axis, in meters.
+   * @param offsetY How far the center of the box is from the position on the y axis, in meters.
+   * @param offsetZ How far the center of the box is from the position on the z axis, in meters.
+   * @return This object, for chaining.
+   * @throws IllegalArgumentException If a size is negative or not a number.
+   */
+  public @NotNull FlixelObject3d setHitbox(
+      float width, float height, float depth, float offsetX, float offsetY, float offsetZ) {
+    if (!(width >= 0f && height >= 0f && depth >= 0f)) {
+      throw new IllegalArgumentException(
+          "A hitbox cannot have a negative size: " + width + " x " + height + " x " + depth + ".");
+    }
+    this.width = width;
+    this.height = height;
+    this.depth = depth;
+    this.offsetX = offsetX;
+    this.offsetY = offsetY;
+    this.offsetZ = offsetZ;
+    return this;
+  }
+
+  /**
+   * Writes the hitbox, in world space, into {@code out}.
+   *
+   * @param out The box that receives the hitbox.
+   * @return {@code out}, for chaining.
+   */
+  public @NotNull FlixelBox3 getHitbox(@NotNull FlixelBox3 out) {
+    float cx = x + offsetX;
+    float cy = y + offsetY;
+    float cz = z + offsetZ;
+    float hx = width * 0.5f;
+    float hy = height * 0.5f;
+    float hz = depth * 0.5f;
+    return out.set(cx - hx, cy - hy, cz - hz, cx + hx, cy + hy, cz + hz);
+  }
+
+  /**
+   * Returns whether the hitbox has no size at all, which keeps the object out of overlap checks and raycasts.
+   *
+   * @return {@code true} when the width, the height and the depth are all 0.
+   */
+  public boolean isHitboxEmpty() {
+    return width == 0f && height == 0f && depth == 0f;
+  }
+
+  /**
+   * Checks whether this object's hitbox overlaps another object's hitbox.
+   *
+   * <p>Boxes that only touch (share a side) do not overlap, like in 2D. Objects that do not exist never overlap.
+   *
+   * @param other The other object, or {@code null}.
+   * @return {@code true} if both objects exist and their hitboxes overlap.
+   */
+  public boolean overlaps(@Nullable FlixelObject3d other) {
+    if (other == null || !exists || !other.exists) {
+      return false;
+    }
+    return Math.abs(x + offsetX - other.x - other.offsetX) * 2f < width + other.width
+        && Math.abs(y + offsetY - other.y - other.offsetY) * 2f < height + other.height
+        && Math.abs(z + offsetZ - other.z - other.offsetZ) * 2f < depth + other.depth;
+  }
+
+  /**
+   * Checks whether a point is inside this object's hitbox, its sides included.
+   *
+   * @param pointX The x of the point, in world space.
+   * @param pointY The y of the point, in world space.
+   * @param pointZ The z of the point, in world space.
+   * @return {@code true} if the point is inside the hitbox or on its surface.
+   */
+  public boolean overlapsPoint(float pointX, float pointY, float pointZ) {
+    return Math.abs(pointX - x - offsetX) * 2f <= width
+        && Math.abs(pointY - y - offsetY) * 2f <= height
+        && Math.abs(pointZ - z - offsetZ) * 2f <= depth;
+  }
+
+  /**
+   * Returns whether this object touched something on any of the given sides since the last update.
+   *
+   * <p>The flags are set by collisions (see {@link FlixelDirectionFlags3d} and the collide functions) and cleared at
+   * the end of every {@link #update(float)}.
+   *
+   * @param direction One or more {@link FlixelDirectionFlags3d} flags combined with {@code |}.
+   * @return {@code true} when any of those sides is touching something.
+   */
+  public boolean isTouching(int direction) {
+    return (touching & direction) != 0;
+  }
+
+  /**
+   * Returns whether this object started touching something on any of the given sides this frame, for example the
+   * moment it lands: {@code justTouched(FlixelDirectionFlags3d.FLOOR)}.
+   *
+   * @param direction One or more {@link FlixelDirectionFlags3d} flags combined with {@code |}.
+   * @return {@code true} when one of those sides touches something now but touched nothing in the previous frame.
+   */
+  public boolean justTouched(int direction) {
+    return (touching & direction) != 0 && (wasTouching & direction) == 0;
+  }
+
+  /**
+   * Returns whether any side of the hitbox may collide.
+   *
+   * @return {@code true} unless the allowed sides are {@link FlixelDirectionFlags3d#NONE}.
+   */
+  public boolean isSolid() {
+    return allowCollisions != FlixelDirectionFlags3d.NONE;
+  }
+
+  /**
+   * Lets every side collide, or none.
+   *
+   * @param solid {@code true} for {@link FlixelDirectionFlags3d#ANY}, {@code false} for
+   *     {@link FlixelDirectionFlags3d#NONE}.
+   * @return This object, for chaining.
+   */
+  public @NotNull FlixelObject3d setSolid(boolean solid) {
+    allowCollisions = solid ? FlixelDirectionFlags3d.ANY : FlixelDirectionFlags3d.NONE;
+    return this;
   }
 
   /**
@@ -1210,6 +1418,95 @@ public class FlixelObject3d extends FlixelBasic3d {
   public @NotNull FlixelObject3d setMoves(boolean moves) {
     this.moves = moves;
     return this;
+  }
+
+  public float getWidth() {
+    return width;
+  }
+
+  public float getHeight() {
+    return height;
+  }
+
+  public float getDepth() {
+    return depth;
+  }
+
+  public float getHitboxOffsetX() {
+    return offsetX;
+  }
+
+  public float getHitboxOffsetY() {
+    return offsetY;
+  }
+
+  public float getHitboxOffsetZ() {
+    return offsetZ;
+  }
+
+  public boolean isImmovable() {
+    return immovable;
+  }
+
+  public @NotNull FlixelObject3d setImmovable(boolean immovable) {
+    this.immovable = immovable;
+    return this;
+  }
+
+  public float getElasticity() {
+    return elasticity;
+  }
+
+  /**
+   * Sets how bouncy the object is when a collision stops it.
+   *
+   * @param elasticity {@code 0} for no bounce, {@code 1} to bounce back at full speed. Values in between keep part
+   *     of the speed.
+   * @return This object, for chaining.
+   */
+  public @NotNull FlixelObject3d setElasticity(float elasticity) {
+    this.elasticity = elasticity;
+    return this;
+  }
+
+  public float getMass() {
+    return mass;
+  }
+
+  /**
+   * Sets the mass used when two bouncy objects collide. A heavy ball barely slows down when it hits a light one.
+   * Mass only matters when both objects can move and at least one of them has some elasticity.
+   *
+   * @param mass The mass, greater than zero.
+   * @return This object, for chaining.
+   */
+  public @NotNull FlixelObject3d setMass(float mass) {
+    this.mass = mass;
+    return this;
+  }
+
+  public int getAllowCollisions() {
+    return allowCollisions;
+  }
+
+  /**
+   * Sets the sides of the hitbox that may collide.
+   *
+   * @param allowCollisions {@link FlixelDirectionFlags3d} flags combined with {@code |}, such as
+   *     {@link FlixelDirectionFlags3d#UP} for a one-way platform that only stops things landing on it.
+   * @return This object, for chaining.
+   */
+  public @NotNull FlixelObject3d setAllowCollisions(int allowCollisions) {
+    this.allowCollisions = allowCollisions;
+    return this;
+  }
+
+  public int getTouching() {
+    return touching;
+  }
+
+  public int getWasTouching() {
+    return wasTouching;
   }
 
   public @Nullable FlixelObject3d getParent() {

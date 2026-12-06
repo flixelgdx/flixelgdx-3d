@@ -27,6 +27,7 @@ import org.flixelgdx.Flixel;
 import org.flixelgdx.FlixelSprite;
 import org.flixelgdx.asset.FlixelAsset;
 import org.flixelgdx.file.FlixelFile;
+import org.flixelgdx.g3d.math.FlixelBox3;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
 import org.flixelgdx.math.FlixelMatrix;
 import org.jetbrains.annotations.NotNull;
@@ -72,11 +73,19 @@ import java.util.Objects;
  * world matrix is the model's world matrix times the node transforms above it, rebuilt only after something moved.
  * {@link #draw3d(FlixelRenderer3d)} then draws every mesh of every node in the file's default scene with that node's
  * world matrix. The nodes are not added to the scene: the model draws them, and they draw nothing on their own.
+ *
+ * <h2>Hitbox</h2>
+ *
+ * <p>Like a sprite that takes the size of its graphic, a model sizes its hitbox (see {@link FlixelObject3d}) to the
+ * box around its mesh, or around every mesh of a loaded file, whenever a mesh is set or a file is loaded. Turning or
+ * scaling the model later does not change the hitbox; call {@link #updateHitbox()} to measure it again.
  */
 public class FlixelModel extends FlixelObject3d {
 
   private static final FlixelModelNode[] NO_NODES = {};
   private static final FlixelMaterial[] NO_MATERIALS = {};
+  private static final FlixelBox3 SCRATCH_BOUNDS = new FlixelBox3();
+  private static final FlixelBox3 SCRATCH_PART = new FlixelBox3();
 
   @Nullable
   private FlixelMesh mesh;
@@ -119,6 +128,9 @@ public class FlixelModel extends FlixelObject3d {
     super(x, y, z);
     this.mesh = mesh;
     this.material = material;
+    if (mesh != null) {
+      updateHitbox();
+    }
   }
 
   /**
@@ -201,6 +213,43 @@ public class FlixelModel extends FlixelObject3d {
   }
 
   /**
+   * Sizes the hitbox to the box around what the model shows, as it is turned and scaled right now.
+   *
+   * <p>The box around the mesh (or around every mesh of the loaded file's default scene, placed by its node) is
+   * turned and scaled with the model, and the hitbox becomes the axis-aligned box around that, centered where the
+   * meshes are. This runs by itself when a mesh is set or a file is loaded; call it again after turning or scaling
+   * the model if the hitbox should follow. A model that shows nothing gets an empty hitbox.
+   *
+   * @return This model, for chaining.
+   */
+  public @NotNull FlixelModel updateHitbox() {
+    FlixelBox3 box = SCRATCH_BOUNDS.clear();
+    FlixelModelData shown = data;
+    if (shown != null) {
+      for (int i = 0; i < nodes.length; i++) {
+        int meshIndex = shown.getNodeMesh(i);
+        if (meshIndex < 0 || !shown.isNodeInScene(i)) {
+          continue;
+        }
+        FlixelMatrix world = nodes[i].getWorldMatrix();
+        int first = shown.getMeshFirstPrimitive(meshIndex);
+        int end = first + shown.getMeshPrimitiveCount(meshIndex);
+        for (int p = first; p < end; p++) {
+          include(shown.getPrimitive(p).getBounds(), world, box);
+        }
+      }
+    } else if (mesh != null) {
+      include(mesh.getBounds(), getWorldMatrix(), box);
+    }
+    if (box.isEmpty()) {
+      return setHitbox(0f, 0f, 0f);
+    }
+    float[] w = getWorldMatrix().val;
+    return setHitbox(box.getWidth(), box.getHeight(), box.getDepth(), box.getCenterX() - w[FlixelMatrix.M03],
+        box.getCenterY() - w[FlixelMatrix.M13], box.getCenterZ() - w[FlixelMatrix.M23]);
+  }
+
+  /**
    * Returns the first node of the loaded file with the given name.
    *
    * @param name The node's name in the file.
@@ -272,7 +321,7 @@ public class FlixelModel extends FlixelObject3d {
       releaseData();
     }
     this.mesh = mesh;
-    return this;
+    return updateHitbox();
   }
 
   /**
@@ -317,6 +366,7 @@ public class FlixelModel extends FlixelObject3d {
       parts[p] = loaded.getPrimitiveMaterial(p);
     }
     partMaterials = parts;
+    updateHitbox();
   }
 
   private void releaseData() {
@@ -334,6 +384,15 @@ public class FlixelModel extends FlixelObject3d {
     }
     data = null;
     ownsData = false;
+  }
+
+  // Grows the box by a local box moved into the world.
+  private static void include(FlixelBox3 local, FlixelMatrix world, FlixelBox3 into) {
+    if (local.isEmpty()) {
+      return;
+    }
+    FlixelBox3 part = local.transform(world, SCRATCH_PART);
+    into.extend(part.getMinX(), part.getMinY(), part.getMinZ()).extend(part.getMaxX(), part.getMaxY(), part.getMaxZ());
   }
 
   // A node is drawn only when it and every node above it are visible.
@@ -463,6 +522,49 @@ public class FlixelModel extends FlixelObject3d {
   @Override
   public @NotNull FlixelModel lookAt(float targetX, float targetY, float targetZ) {
     super.lookAt(targetX, targetY, targetZ);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setHitbox(float width, float height, float depth) {
+    super.setHitbox(width, height, depth);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setHitbox(
+      float width, float height, float depth, float offsetX, float offsetY, float offsetZ) {
+    super.setHitbox(width, height, depth, offsetX, offsetY, offsetZ);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setImmovable(boolean immovable) {
+    super.setImmovable(immovable);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setElasticity(float elasticity) {
+    super.setElasticity(elasticity);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setMass(float mass) {
+    super.setMass(mass);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setAllowCollisions(int allowCollisions) {
+    super.setAllowCollisions(allowCollisions);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setSolid(boolean solid) {
+    super.setSolid(solid);
     return this;
   }
 

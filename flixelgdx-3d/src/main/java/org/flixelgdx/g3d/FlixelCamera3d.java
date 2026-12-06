@@ -418,6 +418,49 @@ public class FlixelCamera3d extends FlixelObject3d {
     return this;
   }
 
+  @Override
+  public @NotNull FlixelCamera3d setHitbox(float width, float height, float depth) {
+    super.setHitbox(width, height, depth);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelCamera3d setHitbox(
+      float width, float height, float depth, float offsetX, float offsetY, float offsetZ) {
+    super.setHitbox(width, height, depth, offsetX, offsetY, offsetZ);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelCamera3d setImmovable(boolean immovable) {
+    super.setImmovable(immovable);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelCamera3d setElasticity(float elasticity) {
+    super.setElasticity(elasticity);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelCamera3d setMass(float mass) {
+    super.setMass(mass);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelCamera3d setAllowCollisions(int allowCollisions) {
+    super.setAllowCollisions(allowCollisions);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelCamera3d setSolid(boolean solid) {
+    super.setSolid(solid);
+    return this;
+  }
+
   /**
    * Sets the vertical field of view of a perspective camera. A smaller angle zooms in, like a telephoto lens.
    *
