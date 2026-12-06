@@ -102,6 +102,7 @@ public final class FlixelShader3d {
   private final String source;
   private final String label;
   private final String vertexEntry;
+  private final String fragmentEntry;
   private final FlixelWgslLayout layout;
 
   private volatile boolean failed;
@@ -130,6 +131,7 @@ public final class FlixelShader3d {
     this.source = Objects.requireNonNull(source, "The shader source cannot be null.");
     this.label = Objects.requireNonNull(label, "The shader label cannot be null.");
     this.vertexEntry = FlixelWgsl3d.vertexEntryOf(source);
+    this.fragmentEntry = FlixelWgsl3d.fragmentEntryOf(source);
     FlixelWgslLayout parsed = FlixelWgslLayout.EMPTY;
     try {
       parsed = FlixelWgslLayout.parse(source);
@@ -139,6 +141,10 @@ public final class FlixelShader3d {
     this.layout = parsed;
     if (!FlixelWgsl3d.hasFragmentEntry(source)) {
       fail("it has no fragment entry point named " + FlixelWgsl3d.FRAGMENT_ENTRY + ".");
+    } else if (!handlesAlpha()) {
+      Flixel.warn("3D shader '{}' does not have a plain '@fragment fn {}(...) -> @location(0) vec4f', so materials"
+          + " that use it cannot cut out pixels (alpha mode MASK) and blend as straight color.", label,
+          FlixelWgsl3d.FRAGMENT_ENTRY);
     }
   }
 
@@ -256,6 +262,15 @@ public final class FlixelShader3d {
     return !layout.isEmpty();
   }
 
+  /**
+   * Returns whether the renderer's alpha-mode entry point wraps this shader's {@code fs_main}.
+   *
+   * @return {@code true} when the material's alpha mode is applied in the shader, including cutting out pixels.
+   */
+  boolean handlesAlpha() {
+    return FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY.equals(fragmentEntry);
+  }
+
   int getId() {
     return id;
   }
@@ -275,6 +290,16 @@ public final class FlixelShader3d {
    */
   public @NotNull String getVertexEntry() {
     return vertexEntry;
+  }
+
+  /**
+   * Returns the fragment entry point the GPU runs.
+   *
+   * @return The alpha-mode entry point {@code flixel3d_fs} that the renderer adds (see {@link FlixelWgsl3d}), or
+   *     {@code fs_main} itself for a file whose {@code fs_main} could not be wrapped.
+   */
+  public @NotNull String getFragmentEntry() {
+    return fragmentEntry;
   }
 
   /**

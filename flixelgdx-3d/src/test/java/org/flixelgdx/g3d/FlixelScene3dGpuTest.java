@@ -438,4 +438,55 @@ class FlixelScene3dGpuTest {
     mesh.destroy();
     material.destroy();
   }
+
+  @Test
+  void everyAlphaModeDrawsWithBuiltInAndCustomShaders() {
+    FlixelShader3d[] shaders = {
+        FlixelShader3d.unlit(),
+        FlixelShader3d.lit(),
+        new FlixelShader3d(TestShaders.TINT, "tint"),
+        new FlixelShader3d(TestShaders.WAVE, "wave"),
+        new FlixelShader3d(TestShaders.STRUCT_OUTPUT, "struct output"),
+    };
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    int count = 0;
+    for (FlixelShader3d shader : shaders) {
+      for (FlixelMaterial.AlphaMode mode : FlixelMaterial.AlphaMode.values()) {
+        FlixelMaterial material = new FlixelMaterial(shader).setAlphaMode(mode).setAlphaCutoff(0.3f)
+            .setDoubleSided(count % 2 == 0);
+        material.getColor().setAlpha(0.5f);
+        scene.add(new FlixelModel(mesh, material, (count % 5) * 0.2f - 0.5f, 0f, -count * 0.1f));
+        count++;
+      }
+    }
+    assertFrameIsValid();
+    assertEquals(count, renderer().getFrameDraws());
+    for (FlixelShader3d shader : shaders) {
+      assertTrue(shader.isValid(), shader.getLabel());
+    }
+    for (int i = 2; i < shaders.length; i++) {
+      shaders[i].destroy();
+    }
+    mesh.destroy();
+  }
+
+  @Test
+  void changingAMaterialsAlphaModeChangesItsPipeline() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);
+    scene.add(new FlixelModel(mesh, material));
+    renderFrame();
+    int pipelines = renderer().getPipelineCount();
+    material.setAlphaMode(FlixelMaterial.AlphaMode.MASK);
+    assertFrameIsValid();
+    assertEquals(pipelines + 1, renderer().getPipelineCount(), "masking is part of the pipeline key");
+    material.setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+    assertFrameIsValid();
+    assertEquals(pipelines + 2, renderer().getPipelineCount(), "blending is part of the pipeline key");
+    material.setAlphaMode(FlixelMaterial.AlphaMode.OPAQUE).setAlphaCutoff(0.9f);
+    assertFrameIsValid();
+    assertEquals(pipelines + 2, renderer().getPipelineCount(), "going back reuses the first pipeline");
+    mesh.destroy();
+    material.destroy();
+  }
 }

@@ -25,6 +25,9 @@ package org.flixelgdx.g3d;
 
 import org.flixelgdx.backend.gpu.wgsl.FlixelWgsl;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Arrays;
 
 /**
  * The shader contract of FlixelGDX 3D: how a 3D shader file becomes a full shader module.
@@ -79,6 +82,19 @@ import org.jetbrains.annotations.NotNull;
  * {@code flixel3d_to_linear(...)} before lighting and {@code flixel3d_to_srgb(...)} after it, and
  * {@code flixel3d_light(...)} returns linear light.
  *
+ * <h2>Alpha modes</h2>
+ *
+ * <p>{@value #FRAGMENT_ENTRY} returns a plain color and never has to think about the material's
+ * {@link FlixelMaterial.AlphaMode}. {@link #assemble(String)} turns it into a plain function and adds its own entry
+ * point, {@value #ALPHA_FRAGMENT_ENTRY}, which calls it and then applies the alpha mode, read from the pipeline
+ * constant {@value #ALPHA_MODE_CONSTANT}: {@code OPAQUE} writes the color with an alpha of 1, {@code MASK} cuts out
+ * pixels whose alpha is below the material's cutoff (and writes the rest with an alpha of 1), and {@code BLEND}
+ * premultiplies the color by its alpha, the same way the framework's 2D renderer does before blending. A custom
+ * shader therefore supports every alpha mode for free. The rewrite only replaces the {@code @fragment} and
+ * {@code @location} attributes with spaces, so every line and column of the file stays where it was and error
+ * messages still point at the right place. A {@value #FRAGMENT_ENTRY} that does not return a plain {@code vec4f} is
+ * left alone: it is drawn opaque or blended as straight color, and cannot cut out pixels.
+ *
  * <h2>Two copies of the preamble</h2>
  *
  * <p>The same text ships as the resource {@code META-INF/shaders/preambles/3d.wgsl}, next to {@code 3d.properties},
@@ -93,149 +109,156 @@ public final class FlixelWgsl3d {
    *
    * <p>It must stay identical to {@code META-INF/shaders/preambles/3d.wgsl}: change both, or the unit tests fail.
    */
-  public static final String PREAMBLE = """
-      // FlixelGDX 3D WGSL preamble.
-      //
-      // The 3D renderer puts this text in front of every 3D shader before it is compiled, so shader files never
-      // declare these names themselves. The shader plugin reads this file to check shaders in a shaders/3d/ folder at
-      // build time, and the renderer uses the same text from the FlixelWgsl3d.PREAMBLE constant; a unit test fails the
-      // build if the two ever differ.
-      //
-      // Bind group 0 belongs to the renderer and is bound for every draw:
-      //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
-      //   binding 1: Flixel3dObject uniform (the model matrix and the normal matrix of the object being drawn)
-      //   binding 2: Flixel3dMaterial uniform (the material's base color)
-      //   binding 3: the material's texture (a white pixel when the material has none)
-      //   binding 4: the sampler (from the material's filter and wrap modes)
-      //
-      // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
-      // by name from Java with FlixelMaterial.setUniform(...).
-      //
-      // A shader file must define a fragment entry point named fs_main. It may also define a vertex entry point named
-      // vs_main; when it does not, the default flixel3d_vs below is used.
-      //
-      // Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
-      // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
-      // flixel3d_to_srgb(...) convert between the two, and flixel3d_light(...) returns linear light.
+  public static final String PREAMBLE =
+      """
+          // FlixelGDX 3D WGSL preamble.
+          //
+          // The 3D renderer puts this text in front of every 3D shader before it is compiled, so shader files never
+          // declare these names themselves. The shader plugin reads this file to check shaders in a shaders/3d/ folder at
+          // build time, and the renderer uses the same text from the FlixelWgsl3d.PREAMBLE constant; a unit test fails the
+          // build if the two ever differ.
+          //
+          // Bind group 0 belongs to the renderer and is bound for every draw:
+          //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
+          //   binding 1: Flixel3dObject uniform (the model matrix and the normal matrix of the object being drawn)
+          //   binding 2: Flixel3dMaterial uniform (the material's base color and alpha cutoff)
+          //   binding 3: the material's texture (a white pixel when the material has none)
+          //   binding 4: the sampler (from the material's filter and wrap modes)
+          //
+          // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
+          // by name from Java with FlixelMaterial.setUniform(...).
+          //
+          // A shader file must define a fragment entry point named fs_main. It may also define a vertex entry point named
+          // vs_main; when it does not, the default flixel3d_vs below is used.
+          //
+          // fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
+          // fragment entry point after the file, which calls fs_main and then keeps the color opaque, cuts out pixels below the
+          // alpha cutoff (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
+          //
+          // Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
+          // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
+          // flixel3d_to_srgb(...) convert between the two, and flixel3d_light(...) returns linear light.
 
-      // The most lights a scene sends to its shaders. Lights past this count are ignored.
-      const FLIXEL3D_MAX_LIGHTS: u32 = 8u;
+          // The most lights a scene sends to its shaders. Lights past this count are ignored.
+          const FLIXEL3D_MAX_LIGHTS: u32 = 8u;
 
-      // The light kind of a directional light, like the sun: same direction everywhere, no position.
-      const FLIXEL3D_LIGHT_DIRECTIONAL: u32 = 0u;
+          // The light kind of a directional light, like the sun: same direction everywhere, no position.
+          const FLIXEL3D_LIGHT_DIRECTIONAL: u32 = 0u;
 
-      // One light of the scene.
-      struct Flixel3dLight {
-        // The direction the light travels in world space, normalized (directional lights).
-        direction: vec3f,
-        // The light kind, such as FLIXEL3D_LIGHT_DIRECTIONAL.
-        kind: u32,
-        // The light color, as it appears on screen (sRGB).
-        color: vec3f,
-        // How strong the light is. 1 is full strength.
-        intensity: f32,
-        // The position of the light in world space. Reserved for lights that have a position.
-        position: vec3f,
-        // How far the light reaches, in meters. Reserved for lights that have a position.
-        range: f32,
-        // The cosines of the inner and outer cone angles. Reserved for lights shaped like a cone.
-        cone: vec2f,
-      }
-
-      // Everything that is the same for every object of one scene in one frame.
-      struct Flixel3dFrame {
-        // Maps world space to clip space: projection times view. Column-major.
-        viewProjection: mat4x4f,
-        // Maps world space to the camera's space, where the camera looks down -z.
-        view: mat4x4f,
-        // Maps the camera's space to clip space.
-        projection: mat4x4f,
-        // The camera's position in world space.
-        cameraPosition: vec3f,
-        // How many entries of lights are in use.
-        lightCount: u32,
-        // The ambient light color in rgb, as it appears on screen (sRGB). The alpha is not used.
-        ambient: vec4f,
-        // The lights of the scene (FLIXEL3D_MAX_LIGHTS of them). Only the first lightCount entries are valid.
-        lights: array<Flixel3dLight, 8>,
-      }
-
-      // Everything that belongs to the object being drawn.
-      struct Flixel3dObject {
-        // Maps the object's own space to world space.
-        model: mat4x4f,
-        // Turns the object's normals into world space: the inverse transpose of the model matrix.
-        normal: mat3x3f,
-      }
-
-      // The material settings every material has.
-      struct Flixel3dMaterial {
-        // The base color, multiplied with the texture. As it appears on screen (sRGB), with straight alpha.
-        baseColor: vec4f,
-      }
-
-      @group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
-      @group(0) @binding(1) var<uniform> flixelObject: Flixel3dObject;
-      @group(0) @binding(2) var<uniform> flixelMaterial: Flixel3dMaterial;
-      @group(0) @binding(3) var flixelTexture: texture_2d<f32>;
-      @group(0) @binding(4) var flixelSampler: sampler;
-
-      // One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
-      struct Flixel3dVertexInput {
-        @location(0) position: vec3f,
-        @location(1) normal: vec3f,
-        @location(2) uv: vec2f,
-      }
-
-      // What the vertex stage hands to the fragment stage. Custom vertex shaders must return this struct.
-      struct Flixel3dVertexOutput {
-        @builtin(position) position: vec4f,
-        @location(0) worldPosition: vec3f,
-        @location(1) normal: vec3f,
-        @location(2) uv: vec2f,
-      }
-
-      @vertex
-      fn flixel3d_vs(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
-        var out: Flixel3dVertexOutput;
-        let world = flixelObject.model * vec4f(in.position, 1.0);
-        out.position = flixelFrame.viewProjection * world;
-        out.worldPosition = world.xyz;
-        out.normal = flixelObject.normal * in.normal;
-        out.uv = in.uv;
-        return out;
-      }
-
-      // Returns the material's base color times its texture at uv, as it appears on screen (sRGB).
-      fn flixel3d_base_color(uv: vec2f) -> vec4f {
-        return textureSample(flixelTexture, flixelSampler, uv) * flixelMaterial.baseColor;
-      }
-
-      // Turns a color as it appears on screen (sRGB) into linear light.
-      fn flixel3d_to_linear(color: vec3f) -> vec3f {
-        return pow(max(color, vec3f(0.0)), vec3f(2.2));
-      }
-
-      // Turns linear light back into a color as it appears on screen (sRGB).
-      fn flixel3d_to_srgb(color: vec3f) -> vec3f {
-        return pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
-      }
-
-      // Returns the linear light that reaches a surface: the ambient light plus every light (Lambert).
-      fn flixel3d_light(normal: vec3f, worldPosition: vec3f) -> vec3f {
-        let n = normalize(normal);
-        var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
-        let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
-        for (var i = 0u; i < count; i++) {
-          let light = flixelFrame.lights[i];
-          if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
-            let amount = max(dot(n, -light.direction), 0.0);
-            total += flixel3d_to_linear(light.color) * light.intensity * amount;
+          // One light of the scene.
+          struct Flixel3dLight {
+            // The direction the light travels in world space, normalized (directional lights).
+            direction: vec3f,
+            // The light kind, such as FLIXEL3D_LIGHT_DIRECTIONAL.
+            kind: u32,
+            // The light color, as it appears on screen (sRGB).
+            color: vec3f,
+            // How strong the light is. 1 is full strength.
+            intensity: f32,
+            // The position of the light in world space. Reserved for lights that have a position.
+            position: vec3f,
+            // How far the light reaches, in meters. Reserved for lights that have a position.
+            range: f32,
+            // The cosines of the inner and outer cone angles. Reserved for lights shaped like a cone.
+            cone: vec2f,
           }
-        }
-        return total;
-      }
-      """;
+
+          // Everything that is the same for every object of one scene in one frame.
+          struct Flixel3dFrame {
+            // Maps world space to clip space: projection times view. Column-major.
+            viewProjection: mat4x4f,
+            // Maps world space to the camera's space, where the camera looks down -z.
+            view: mat4x4f,
+            // Maps the camera's space to clip space.
+            projection: mat4x4f,
+            // The camera's position in world space.
+            cameraPosition: vec3f,
+            // How many entries of lights are in use.
+            lightCount: u32,
+            // The ambient light color in rgb, as it appears on screen (sRGB). The alpha is not used.
+            ambient: vec4f,
+            // The lights of the scene (FLIXEL3D_MAX_LIGHTS of them). Only the first lightCount entries are valid.
+            lights: array<Flixel3dLight, 8>,
+          }
+
+          // Everything that belongs to the object being drawn.
+          struct Flixel3dObject {
+            // Maps the object's own space to world space.
+            model: mat4x4f,
+            // Turns the object's normals into world space: the inverse transpose of the model matrix.
+            normal: mat3x3f,
+          }
+
+          // The material settings every material has.
+          struct Flixel3dMaterial {
+            // The base color, multiplied with the texture. As it appears on screen (sRGB), with straight alpha.
+            baseColor: vec4f,
+            // Pixels with a lower alpha are cut out when the material's alpha mode is MASK.
+            alphaCutoff: f32,
+          }
+
+          @group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
+          @group(0) @binding(1) var<uniform> flixelObject: Flixel3dObject;
+          @group(0) @binding(2) var<uniform> flixelMaterial: Flixel3dMaterial;
+          @group(0) @binding(3) var flixelTexture: texture_2d<f32>;
+          @group(0) @binding(4) var flixelSampler: sampler;
+
+          // One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
+          struct Flixel3dVertexInput {
+            @location(0) position: vec3f,
+            @location(1) normal: vec3f,
+            @location(2) uv: vec2f,
+          }
+
+          // What the vertex stage hands to the fragment stage. Custom vertex shaders must return this struct.
+          struct Flixel3dVertexOutput {
+            @builtin(position) position: vec4f,
+            @location(0) worldPosition: vec3f,
+            @location(1) normal: vec3f,
+            @location(2) uv: vec2f,
+          }
+
+          @vertex
+          fn flixel3d_vs(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+            var out: Flixel3dVertexOutput;
+            let world = flixelObject.model * vec4f(in.position, 1.0);
+            out.position = flixelFrame.viewProjection * world;
+            out.worldPosition = world.xyz;
+            out.normal = flixelObject.normal * in.normal;
+            out.uv = in.uv;
+            return out;
+          }
+
+          // Returns the material's base color times its texture at uv, as it appears on screen (sRGB).
+          fn flixel3d_base_color(uv: vec2f) -> vec4f {
+            return textureSample(flixelTexture, flixelSampler, uv) * flixelMaterial.baseColor;
+          }
+
+          // Turns a color as it appears on screen (sRGB) into linear light.
+          fn flixel3d_to_linear(color: vec3f) -> vec3f {
+            return pow(max(color, vec3f(0.0)), vec3f(2.2));
+          }
+
+          // Turns linear light back into a color as it appears on screen (sRGB).
+          fn flixel3d_to_srgb(color: vec3f) -> vec3f {
+            return pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
+          }
+
+          // Returns the linear light that reaches a surface: the ambient light plus every light (Lambert).
+          fn flixel3d_light(normal: vec3f, worldPosition: vec3f) -> vec3f {
+            let n = normalize(normal);
+            var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
+            let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
+            for (var i = 0u; i < count; i++) {
+              let light = flixelFrame.lights[i];
+              if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
+                let amount = max(dot(n, -light.direction), 0.0);
+                total += flixel3d_to_linear(light.color) * light.intensity * amount;
+              }
+            }
+            return total;
+          }
+          """;
 
   /** The name of the fragment entry point every 3D shader file must define. */
   public static final String FRAGMENT_ENTRY = "fs_main";
@@ -255,6 +278,15 @@ public final class FlixelWgsl3d {
   /** The binding index of the shader's uniform struct inside {@link #SHADER_GROUP}. */
   public static final int SHADER_BINDING = 0;
 
+  /** The fragment entry point {@link #assemble(String)} adds, which applies the material's alpha mode. */
+  public static final String ALPHA_FRAGMENT_ENTRY = "flixel3d_fs";
+
+  /**
+   * The pipeline-overridable constant that tells {@value #ALPHA_FRAGMENT_ENTRY} the alpha mode: 0 for opaque, 1 for
+   * mask and 2 for blend, the ordinals of {@link FlixelMaterial.AlphaMode}.
+   */
+  public static final String ALPHA_MODE_CONSTANT = "flixel3d_alpha_mode";
+
   /** The byte size of the {@code Flixel3dFrame} uniform at binding 0 of group 0. */
   public static final int FRAME_SIZE = 736;
 
@@ -262,7 +294,7 @@ public final class FlixelWgsl3d {
   public static final int OBJECT_SIZE = 112;
 
   /** The byte size of the {@code Flixel3dMaterial} uniform at binding 2 of group 0. */
-  public static final int MATERIAL_SIZE = 16;
+  public static final int MATERIAL_SIZE = 32;
 
   /** The byte size of one {@code Flixel3dLight} inside the frame uniform. */
   public static final int LIGHT_SIZE = 64;
@@ -279,17 +311,119 @@ public final class FlixelWgsl3d {
   private FlixelWgsl3d() {}
 
   /**
-   * Returns the full shader module text for a 3D shader file: the preamble, a line break, and the file.
+   * Returns the full shader module text for a 3D shader file: the preamble, a line break, and the file, with the
+   * alpha-mode fragment entry point added after it when the file allows it (see the class description).
    *
-   * <p>This is exactly what the shader plugin compiles at build time, so line {@code n} of the file is always line
-   * {@code n} plus the preamble's line count in the module, and error messages can be mapped back to the file.
+   * <p>The preamble and the file are what the shader plugin compiles at build time, and the rewrite keeps every
+   * line of the file in place, so line {@code n} of the file is always line {@code n} plus the preamble's line count
+   * in the module, and error messages can be mapped back to the file.
    *
    * @param userSource The text of the {@code .wgsl} file.
    * @return The source to compile as one WGSL module.
    */
   @NotNull
   public static String assemble(@NotNull String userSource) {
-    return PREAMBLE + '\n' + userSource;
+    String wrapped = wrapFragment(userSource);
+    return PREAMBLE + '\n' + (wrapped != null ? wrapped : userSource);
+  }
+
+  /**
+   * Returns the name of the fragment entry point to use for a 3D shader file.
+   *
+   * @param userSource The text of the {@code .wgsl} file.
+   * @return {@value #ALPHA_FRAGMENT_ENTRY} when {@link #assemble(String)} adds it, which is the case for any
+   *     {@value #FRAGMENT_ENTRY} returning a plain {@code vec4f}; otherwise {@value #FRAGMENT_ENTRY}.
+   */
+  @NotNull
+  public static String fragmentEntryOf(@NotNull String userSource) {
+    return wrapFragment(userSource) != null ? ALPHA_FRAGMENT_ENTRY : FRAGMENT_ENTRY;
+  }
+
+  /**
+   * Rewrites a shader file so {@value #FRAGMENT_ENTRY} becomes a plain function called by the alpha-mode entry
+   * point.
+   *
+   * @param source The text of the {@code .wgsl} file.
+   * @return The rewritten text, or {@code null} when the file has no {@code @fragment fn fs_main(...) -> vec4f}.
+   */
+  @Nullable
+  static String wrapFragment(@NotNull String source) {
+    Tokens t = new Tokens(source);
+    int fn = -1;
+    for (int i = 0; i + 1 < t.size; i++) {
+      if (t.is(i, "fn") && t.is(i + 1, FRAGMENT_ENTRY)) {
+        fn = i;
+        break;
+      }
+    }
+    // Only the usual form, a lone @fragment right before fn, is rewritten.
+    if (fn < 2 || !t.is(fn - 2, "@") || !t.is(fn - 1, "fragment") || !t.is(fn + 2, "(")) {
+      return null;
+    }
+    char[] out = source.toCharArray();
+    blank(out, t.start(fn - 2), t.end(fn - 1));
+
+    // Attributes are only allowed on entry points, so they are blanked here and kept, as written, on the generated
+    // entry point, which passes every parameter on by name.
+    int open = fn + 2;
+    int close = -1;
+    int depth = 0;
+    StringBuilder names = new StringBuilder();
+    for (int i = open; i < t.size; i++) {
+      if (t.is(i, "(")) {
+        depth++;
+      } else if (t.is(i, ")")) {
+        depth--;
+        if (depth == 0) {
+          close = i;
+          break;
+        }
+      } else if (depth == 1 && t.is(i, "@")) {
+        int end = attributeEnd(t, i);
+        blank(out, t.start(i), t.end(end));
+        i = end;
+      } else if (depth == 1 && t.is(i + 1, ":") && isIdentifier(t.get(i))) {
+        if (names.length() > 0) {
+          names.append(", ");
+        }
+        names.append(t.get(i));
+      }
+    }
+    if (close < 0 || !t.is(close + 1, "-") || !t.is(close + 2, ">")) {
+      return null;
+    }
+    int j = close + 3;
+    while (t.is(j, "@")) {
+      int end = attributeEnd(t, j);
+      blank(out, t.start(j), t.end(end));
+      j = end + 1;
+    }
+    StringBuilder type = new StringBuilder();
+    while (j < t.size && !t.is(j, "{")) {
+      type.append(t.get(j));
+      j++;
+    }
+    String returned = type.toString();
+    if (!returned.equals("vec4f") && !returned.equals("vec4<f32>")) {
+      return null;
+    }
+    String params = source.substring(t.end(open), t.start(close));
+    return new StringBuilder(out.length + 600).append(out)
+        .append("\n\n// Added by FlixelGDX 3D: applies the material's alpha mode to what ").append(FRAGMENT_ENTRY)
+        .append(" returns.\n")
+        .append("override ").append(ALPHA_MODE_CONSTANT).append(": u32 = 0u;\n\n")
+        .append("@fragment\n")
+        .append("fn ").append(ALPHA_FRAGMENT_ENTRY).append('(').append(params).append(") -> @location(0) vec4f {\n")
+        .append("  let color = ").append(FRAGMENT_ENTRY).append('(').append(names).append(");\n")
+        .append("  if (").append(ALPHA_MODE_CONSTANT).append(" == 2u) {\n")
+        .append("    return vec4f(color.rgb * color.a, color.a);\n")
+        .append("  }\n")
+        .append("  if (").append(ALPHA_MODE_CONSTANT).append(" == 1u && color.a < flixelMaterial.alphaCutoff) {\n")
+        .append("    discard;\n")
+        .append("  }\n")
+        .append("  return vec4f(color.rgb, 1.0);\n")
+        .append("}\n")
+        .toString();
   }
 
   /**
@@ -313,5 +447,117 @@ public final class FlixelWgsl3d {
    */
   public static boolean hasFragmentEntry(@NotNull String userSource) {
     return FlixelWgsl.definesFunction(userSource, FRAGMENT_ENTRY);
+  }
+
+  // Returns the index of the last token of the attribute that starts at the "@" token at index at.
+  private static int attributeEnd(Tokens t, int at) {
+    if (!t.is(at + 2, "(")) {
+      return at + 1;
+    }
+    int depth = 0;
+    for (int i = at + 2; i < t.size; i++) {
+      if (t.is(i, "(")) {
+        depth++;
+      } else if (t.is(i, ")") && --depth == 0) {
+        return i;
+      }
+    }
+    return t.size - 1;
+  }
+
+  // Replaces a range with spaces, keeping line breaks so every later line keeps its number.
+  private static void blank(char[] text, int from, int to) {
+    for (int i = from; i < to; i++) {
+      if (text[i] != '\n' && text[i] != '\r') {
+        text[i] = ' ';
+      }
+    }
+  }
+
+  private static boolean isIdentifier(String token) {
+    char c = token.isEmpty() ? '0' : token.charAt(0);
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+  }
+
+  /**
+   * The tokens of a WGSL text: identifiers, numbers and single punctuation characters, with comments and white
+   * space skipped. Only used once per shader, when it is created.
+   */
+  private static final class Tokens {
+
+    private final String source;
+    private int[] starts = new int[256];
+    private int[] ends = new int[256];
+    private int size;
+
+    private Tokens(String source) {
+      this.source = source;
+      int n = source.length();
+      int i = 0;
+      while (i < n) {
+        char c = source.charAt(i);
+        if (Character.isWhitespace(c)) {
+          i++;
+        } else if (c == '/' && i + 1 < n && source.charAt(i + 1) == '/') {
+          while (i < n && source.charAt(i) != '\n') {
+            i++;
+          }
+        } else if (c == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+          // Block comments nest in WGSL.
+          int depth = 0;
+          while (i < n) {
+            if (source.startsWith("/*", i)) {
+              depth++;
+              i += 2;
+            } else if (source.startsWith("*/", i)) {
+              depth--;
+              i += 2;
+              if (depth == 0) {
+                break;
+              }
+            } else {
+              i++;
+            }
+          }
+        } else if (Character.isLetterOrDigit(c) || c == '_') {
+          int start = i;
+          while (i < n && (Character.isLetterOrDigit(source.charAt(i)) || source.charAt(i) == '_'
+              || source.charAt(i) == '.' && Character.isDigit(source.charAt(start)))) {
+            i++;
+          }
+          add(start, i);
+        } else {
+          add(i, i + 1);
+          i++;
+        }
+      }
+    }
+
+    private void add(int start, int end) {
+      if (size == starts.length) {
+        starts = Arrays.copyOf(starts, size * 2);
+        ends = Arrays.copyOf(ends, size * 2);
+      }
+      starts[size] = start;
+      ends[size] = end;
+      size++;
+    }
+
+    private boolean is(int index, String text) {
+      return index >= 0 && index < size && ends[index] - starts[index] == text.length()
+          && source.startsWith(text, starts[index]);
+    }
+
+    private String get(int index) {
+      return source.substring(starts[index], ends[index]);
+    }
+
+    private int start(int index) {
+      return starts[index];
+    }
+
+    private int end(int index) {
+      return ends[index];
+    }
   }
 }

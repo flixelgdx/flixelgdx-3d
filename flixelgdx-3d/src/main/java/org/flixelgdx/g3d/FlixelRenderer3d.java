@@ -24,6 +24,7 @@
 package org.flixelgdx.g3d;
 
 import org.flixelgdx.Flixel;
+import org.flixelgdx.backend.gpu.FlixelGpuBlend;
 import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
 import org.flixelgdx.backend.gpu.FlixelGpuTexture;
 import org.flixelgdx.backend.gpu.FlixelRingAllocator;
@@ -45,6 +46,7 @@ import io.github.stringdotjar.jwebgpu.GpuBindGroupDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayout;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutEntry;
+import io.github.stringdotjar.jwebgpu.GpuBlendState;
 import io.github.stringdotjar.jwebgpu.GpuBuffer;
 import io.github.stringdotjar.jwebgpu.GpuBufferBindingType;
 import io.github.stringdotjar.jwebgpu.GpuBufferDescriptor;
@@ -114,8 +116,8 @@ import io.github.stringdotjar.jwebgpu.GpuVertexStepMode;
  *   <li><b>Uniforms</b> (the camera and lights of each scene, and the matrices of each object) are copied into one
  *       ring buffer, each at its own aligned offset, and bound with dynamic offsets. The ring is rewound every frame
  *       and grows (once, between frames) when a frame did not fit.</li>
- *   <li><b>Pipelines</b> are built once per combination of shader, vertex layout, color and depth format and culling,
- *       then looked up by a number.</li>
+ *   <li><b>Pipelines</b> are built once per combination of shader, vertex layout, color and depth format, culling
+ *       and alpha mode, then looked up by a number.</li>
  *   <li><b>Bind groups</b> are built once per material and rebuilt only when its texture (or the ring) changes.</li>
  *   <li><b>Meshes</b> are uploaded once, and a material's own values only when they change.</li>
  * </ul>
@@ -139,6 +141,7 @@ public final class FlixelRenderer3d {
   private static final int LIGHTS_START = FlixelWgsl3d.LIGHTS_OFFSET / 4;
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int WRAP_MODES = 3;
+  private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
 
   private long ringBytes = INITIAL_RING_BYTES;
   private long frameOffset;
@@ -149,7 +152,7 @@ public final class FlixelRenderer3d {
   private final FlixelBox3 worldBox = new FlixelBox3();
   private final int[] frameData = new int[FRAME_INTS];
   private final int[] objectData = new int[OBJECT_INTS];
-  private final float[] colorData = new float[4];
+  private final float[] materialData = new float[8];
   private final int[] dynamicOffsets = new int[2];
   // One sampler per filter (nearest, linear) and wrap mode on each axis, created the first time a material needs it.
   private final GpuSampler[] samplers = new GpuSampler[2 * WRAP_MODES * WRAP_MODES];
@@ -163,7 +166,8 @@ public final class FlixelRenderer3d {
   private final GpuShaderModuleDescriptor moduleDescriptor = new GpuShaderModuleDescriptor();
   private final GpuShaderSourceWGSL wgsl = new GpuShaderSourceWGSL();
   private final GpuRenderPipelineDescriptor pipelineDescriptor = new GpuRenderPipelineDescriptor();
-  private final GpuFragmentState fragment = new GpuFragmentState(0, 1);
+  private final GpuFragmentState fragment = new GpuFragmentState(1, 1);
+  private final GpuBlendState blendState = new GpuBlendState();
   private final GpuDepthStencilState depthState = new GpuDepthStencilState();
   private final GpuVertexBufferLayout vertexLayout = new GpuVertexBufferLayout(3);
   private final GpuRenderPassDescriptor passDescriptor = new GpuRenderPassDescriptor(1);
@@ -216,7 +220,7 @@ public final class FlixelRenderer3d {
     pipelineDescriptor.primitive.frontFace = GpuFrontFace.CCW;
     pipelineDescriptor.depthStencil = depthState;
     pipelineDescriptor.fragment = fragment;
-    fragment.entryPoint = FlixelWgsl3d.FRAGMENT_ENTRY;
+    fragment.constants[0].key = FlixelWgsl3d.ALPHA_MODE_CONSTANT;
     fragment.targetCount = 1;
     fragment.targets[0].format = COLOR_FORMAT;
     fragment.targets[0].writeMask = GpuColorWriteMask.ALL;
@@ -266,7 +270,7 @@ public final class FlixelRenderer3d {
     if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
       return;
     }
-    GpuRenderPipeline pipeline = getPipeline(shader, material.isDoubleSided());
+    GpuRenderPipeline pipeline = getPipeline(shader, material.isDoubleSided(), material.getAlphaMode());
     if (pipeline == null || !prepareMaterial(material, shader)) {
       return;
     }
@@ -424,10 +428,12 @@ public final class FlixelRenderer3d {
    * @param shader The shader that is going away.
    */
   void forget(@NotNull FlixelShader3d shader) {
-    for (int flags = 0; flags < 2; flags++) {
-      GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, flags == 1));
-      if (removed != null) {
-        removed.release();
+    for (FlixelMaterial.AlphaMode mode : ALPHA_MODES) {
+      for (int flags = 0; flags < 2; flags++) {
+        GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, flags == 1, mode));
+        if (removed != null) {
+          removed.release();
+        }
       }
     }
     builtShaders.removeValue(shader, true);
@@ -596,7 +602,7 @@ public final class FlixelRenderer3d {
     shader.pipelineLayout = device.createPipelineLayout(pipelineLayoutDescriptor);
     shader.generation = generation;
     builtShaders.add(shader);
-    GpuRenderPipeline first = getPipeline(shader, false);
+    GpuRenderPipeline first = getPipeline(shader, false, FlixelMaterial.AlphaMode.OPAQUE);
     device.popErrorScope(GpuCallbackMode.ALLOW_SPONTANEOUS, (status, type, message) -> {
       if (status == GpuPopErrorScopeStatus.SUCCESS && type != null && type != GpuErrorType.NO_ERROR) {
         shader.fail("the GPU rejected it: " + message);
@@ -606,8 +612,8 @@ public final class FlixelRenderer3d {
   }
 
   @Nullable
-  private GpuRenderPipeline getPipeline(FlixelShader3d shader, boolean doubleSided) {
-    long key = pipelineKey(shader, doubleSided);
+  private GpuRenderPipeline getPipeline(FlixelShader3d shader, boolean doubleSided, FlixelMaterial.AlphaMode mode) {
+    long key = pipelineKey(shader, doubleSided, mode);
     GpuRenderPipeline found = pipelines.get(key);
     if (found != null) {
       return found;
@@ -622,7 +628,16 @@ public final class FlixelRenderer3d {
     pipelineDescriptor.vertex.module = shader.module;
     pipelineDescriptor.vertex.entryPoint = shader.getVertexEntry();
     pipelineDescriptor.primitive.cullMode = doubleSided ? GpuCullMode.NONE : GpuCullMode.BACK;
+    boolean blend = mode == FlixelMaterial.AlphaMode.BLEND;
+    depthState.depthWriteEnabled = writesDepth(mode) ? GpuOptionalBool.TRUE : GpuOptionalBool.FALSE;
     fragment.module = shader.module;
+    fragment.entryPoint = shader.getFragmentEntry();
+    boolean wrapped = shader.handlesAlpha();
+    // The alpha mode constant only exists in the entry point the renderer adds.
+    fragment.constantCount = wrapped ? 1 : 0;
+    fragment.constants[0].value = mode.ordinal();
+    fragment.targets[0].blend = blend && FlixelGpuBlend.fill(FlixelGpuBlend.NORMAL, wrapped, blendState) ? blendState
+        : null;
     GpuRenderPipeline pipeline = device.createRenderPipeline(pipelineDescriptor);
     if (pipeline != null) {
       pipelines.put(key, pipeline);
@@ -631,16 +646,25 @@ public final class FlixelRenderer3d {
   }
 
   /**
-   * Builds the number a pipeline is cached under: the shader, the vertex layout, the color and depth formats and
-   * the culling mode, each in its own bits.
+   * Returns whether pipelines for an alpha mode write depth. Blended surfaces are tested against the depth of solid
+   * ones but do not write it, so a surface behind glass that is drawn later still shows through it.
    */
-  private static long pipelineKey(FlixelShader3d shader, boolean doubleSided) {
+  static boolean writesDepth(FlixelMaterial.AlphaMode mode) {
+    return mode != FlixelMaterial.AlphaMode.BLEND;
+  }
+
+  /**
+   * Builds the number a pipeline is cached under: the shader, the vertex layout, the color and depth formats, the
+   * culling mode and the alpha mode (which decides the blend state and the depth write), each in its own bits.
+   */
+  static long pipelineKey(FlixelShader3d shader, boolean doubleSided, FlixelMaterial.AlphaMode mode) {
     long key = shader.getId();
     // There is one vertex layout today (id 0); its bits are kept free for the layouts of later mesh kinds.
     key = (key << 8) | 0L;
     key = (key << 8) | COLOR_FORMAT.ordinal();
     key = (key << 8) | DEPTH_FORMAT.ordinal();
-    return (key << 1) | (doubleSided ? 1L : 0L);
+    key = (key << 1) | (doubleSided ? 1L : 0L);
+    return (key << 2) | mode.ordinal();
   }
 
   /**
@@ -720,23 +744,27 @@ public final class FlixelRenderer3d {
 
   private void uploadColor(FlixelMaterial material) {
     FlixelColor color = material.getColor();
-    float[] last = material.uploadedColor;
+    float[] last = material.uploadedValues;
     float r = color.getRed();
     float g = color.getGreen();
     float b = color.getBlue();
     float a = color.getAlpha();
-    if (material.colorUploaded && last[0] == r && last[1] == g && last[2] == b && last[3] == a) {
+    float cutoff = material.getAlphaCutoff();
+    if (material.colorUploaded && last[0] == r && last[1] == g && last[2] == b && last[3] == a
+        && last[4] == cutoff) {
       return;
     }
     last[0] = r;
     last[1] = g;
     last[2] = b;
     last[3] = a;
-    colorData[0] = r;
-    colorData[1] = g;
-    colorData[2] = b;
-    colorData[3] = a;
-    queue.writeBuffer(material.materialBuffer, 0L, colorData, 0, 4);
+    last[4] = cutoff;
+    materialData[0] = r;
+    materialData[1] = g;
+    materialData[2] = b;
+    materialData[3] = a;
+    materialData[4] = cutoff;
+    queue.writeBuffer(material.materialBuffer, 0L, materialData, 0, materialData.length);
     material.colorUploaded = true;
   }
 

@@ -62,6 +62,19 @@ final class TestShaders {
       }
       """;
 
+  static final String STRUCT_OUTPUT = """
+      struct Out {
+        @location(0) color: vec4f,
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> Out {
+        var out: Out;
+        out.color = flixel3d_base_color(in.uv);
+        return out;
+      }
+      """;
+
   static final String BROKEN = """
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {

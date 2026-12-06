@@ -70,12 +70,33 @@ import java.util.Objects;
  * {@link #setWrap(TextureWrap, TextureWrap)} change that for this material only, without touching the texture, which
  * may be shared with sprites.
  *
+ * <h2>Transparency</h2>
+ *
+ * <p>The {@link AlphaMode alpha mode} decides what the alpha of the base color and texture does, like the alpha modes
+ * of glTF (models loaded from glTF files get theirs from the file):
+ *
+ * <ul>
+ *   <li>{@link AlphaMode#OPAQUE} (the default) ignores alpha: the surface is solid, like a wall.</li>
+ *   <li>{@link AlphaMode#MASK} cuts out every pixel whose alpha is below {@link #getAlphaCutoff()} and keeps the rest
+ *       solid, like a stencil. Use it for leaves, fences and grass, which are either there or not.</li>
+ *   <li>{@link AlphaMode#BLEND} mixes the surface with what is behind it, like tinted glass. Blended meshes are drawn
+ *       after every solid one, from the farthest to the nearest, and do not hide what is drawn after them.</li>
+ * </ul>
+ *
+ * <pre>{@code
+ * // A see-through blue window: half of the light behind it comes through.
+ * FlixelMaterial glass = FlixelMaterial.lit(FlixelColor.BLUE).setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+ * glass.getColor().setAlpha(0.5f);
+ * }</pre>
+ *
+ * <p>Every alpha mode works with custom shaders too: {@code fs_main} only returns a color, and the renderer applies
+ * the alpha mode after it (see {@link FlixelWgsl3d}).
+ *
  * <h2>Surface values for later shading</h2>
  *
- * <p>A material also keeps an alpha mode with its cutoff, an emissive color, and metallic and roughness values. Models
- * loaded from glTF files fill them in from the file. The built-in shaders do not use them yet (every material is drawn
- * opaque, and the lit shader is not physically based), but they are kept so transparency and realistic shading can use
- * them later without loading the model again.
+ * <p>A material also keeps an emissive color, and metallic and roughness values. Models loaded from glTF files fill
+ * them in from the file. The built-in shaders do not use them yet (the lit shader is not physically based), but they
+ * are kept so realistic shading can use them later without loading the model again.
  *
  * <h2>Uniforms</h2>
  *
@@ -104,7 +125,7 @@ public class FlixelMaterial {
   @Nullable
   GpuBuffer boundRing;
   int generation;
-  final float[] uploadedColor = new float[4];
+  final float[] uploadedValues = new float[5];
 
   private final FlixelShader3d shader;
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
@@ -401,9 +422,10 @@ public class FlixelMaterial {
   }
 
   /**
-   * Sets how the alpha of the base color and texture should be treated.
+   * Sets how the alpha of the base color and texture is treated: ignored, used to cut out pixels, or blended.
    *
-   * <p>The value is stored for the transparency support that comes later. Today every material is drawn opaque.
+   * <p>See the class description for what each mode does. The alpha mode is part of the GPU pipeline a material is
+   * drawn with, so switching between modes is cheap after each mode was drawn once.
    *
    * @param alphaMode The alpha mode.
    * @return This material, for chaining.
@@ -535,6 +557,12 @@ public class FlixelMaterial {
     return alphaCutoff;
   }
 
+  /**
+   * Sets the alpha below which a pixel is cut out in {@link AlphaMode#MASK} mode.
+   *
+   * @param alphaCutoff The cutoff, from 0 (nothing is cut out) to 1 (only fully opaque pixels are kept).
+   * @return This material, for chaining.
+   */
   public @NotNull FlixelMaterial setAlphaCutoff(float alphaCutoff) {
     this.alphaCutoff = alphaCutoff;
     return this;

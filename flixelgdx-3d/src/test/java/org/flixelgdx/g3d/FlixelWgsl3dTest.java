@@ -35,6 +35,7 @@ import java.util.Properties;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FlixelWgsl3dTest {
@@ -113,10 +114,52 @@ class FlixelWgsl3dTest {
 
   @Test
   void assemblingPutsThePreambleAndALineBreakInFrontOfTheFile() {
-    String source = "@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }";
+    String source = "fn fs_main() -> vec4f { return vec4f(1.0); }";
     String full = FlixelWgsl3d.assemble(source);
     assertTrue(full.startsWith(FlixelWgsl3d.PREAMBLE));
-    assertEquals(FlixelWgsl3d.PREAMBLE + "\n" + source, full);
+    assertEquals(FlixelWgsl3d.PREAMBLE + "\n" + source, full, "a file without @fragment is left alone");
+  }
+
+  @Test
+  void aPlainFragmentEntryIsWrappedByTheAlphaModeEntryWithoutMovingAnyLine() {
+    String source = """
+        // fn fs_main() in a comment does not count.
+        /* Neither does /* a nested */ one: fn fs_main() */
+        @fragment
+        fn fs_main(@builtin(position) pos: vec4f,
+                   in: Flixel3dVertexOutput) -> @location(0) vec4f {
+          return vec4f(pos.x * 0.5, 1.0, 0.0, 1.0);
+        }
+        """;
+    String wrapped = FlixelWgsl3d.wrapFragment(source);
+    assertNotNull(wrapped);
+    String[] before = source.split("\n", -1);
+    String[] after = wrapped.split("\n", -1);
+    assertTrue(after.length > before.length);
+    for (int i = 0; i < before.length - 1; i++) {
+      assertEquals(before[i].length(), after[i].length(), "line " + i + " keeps its columns");
+    }
+    assertFalse(after[2].contains("@fragment"));
+    assertFalse(after[3].contains("@builtin"));
+    assertFalse(after[4].contains("@location"));
+    assertTrue(wrapped.contains("override " + FlixelWgsl3d.ALPHA_MODE_CONSTANT + ": u32 = 0u;"));
+    assertTrue(wrapped.contains("fn " + FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY + "(@builtin(position) pos: vec4f,"));
+    assertTrue(wrapped.contains("let color = fs_main(pos, in);"));
+    assertTrue(wrapped.contains("color.a < flixelMaterial.alphaCutoff"));
+    assertTrue(wrapped.contains("discard;"));
+    assertTrue(wrapped.contains("vec4f(color.rgb * color.a, color.a)"), "blending premultiplies like the 2D renderer");
+    assertEquals(FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY, FlixelWgsl3d.fragmentEntryOf(source));
+    assertEquals(FlixelWgsl3d.PREAMBLE + "\n" + wrapped, FlixelWgsl3d.assemble(source));
+  }
+
+  @Test
+  void aFragmentEntryThatIsNotAPlainColorIsLeftAlone() {
+    assertNull(FlixelWgsl3d.wrapFragment(TestShaders.STRUCT_OUTPUT));
+    assertEquals(FlixelWgsl3d.FRAGMENT_ENTRY, FlixelWgsl3d.fragmentEntryOf(TestShaders.STRUCT_OUTPUT));
+    assertNull(FlixelWgsl3d.wrapFragment("fn other() {}"));
+    assertNull(FlixelWgsl3d.wrapFragment("@fragment fn fs_main() {}"));
+    assertNull(FlixelWgsl3d.wrapFragment("@fragment fn fs_main"));
+    assertNotNull(FlixelWgsl3d.wrapFragment("@fragment fn fs_main() -> vec4<f32> { return vec4f(0.5); }"));
   }
 
   @Test

@@ -8,7 +8,7 @@
 // Bind group 0 belongs to the renderer and is bound for every draw:
 //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
 //   binding 1: Flixel3dObject uniform (the model matrix and the normal matrix of the object being drawn)
-//   binding 2: Flixel3dMaterial uniform (the material's base color)
+//   binding 2: Flixel3dMaterial uniform (the material's base color and alpha cutoff)
 //   binding 3: the material's texture (a white pixel when the material has none)
 //   binding 4: the sampler (from the material's filter and wrap modes)
 //
@@ -17,6 +17,10 @@
 //
 // A shader file must define a fragment entry point named fs_main. It may also define a vertex entry point named
 // vs_main; when it does not, the default flixel3d_vs below is used.
+//
+// fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
+// fragment entry point after the file, which calls fs_main and then keeps the color opaque, cuts out pixels below the
+// alpha cutoff (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
 //
 // Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
 // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
@@ -76,6 +80,8 @@ struct Flixel3dObject {
 struct Flixel3dMaterial {
   // The base color, multiplied with the texture. As it appears on screen (sRGB), with straight alpha.
   baseColor: vec4f,
+  // Pixels with a lower alpha are cut out when the material's alpha mode is MASK.
+  alphaCutoff: f32,
 }
 
 @group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
