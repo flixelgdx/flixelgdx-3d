@@ -144,6 +144,7 @@ public final class FlixelRenderer3d {
   private static final int OBJECT_INTS = FlixelWgsl3d.OBJECT_SIZE / 4;
   private static final int LIGHT_INTS = FlixelWgsl3d.LIGHT_SIZE / 4;
   private static final int LIGHTS_START = FlixelWgsl3d.LIGHTS_OFFSET / 4;
+  private static final int FOG_START = FlixelWgsl3d.FOG_OFFSET / 4;
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int WRAP_MODES = 3;
   private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
@@ -994,6 +995,15 @@ public final class FlixelRenderer3d {
       count++;
     }
     frameData[51] = count;
+    FlixelColor fog = target.getFogColor();
+    frameData[FOG_START] = Float.floatToRawIntBits(fog.getRed());
+    frameData[FOG_START + 1] = Float.floatToRawIntBits(fog.getGreen());
+    frameData[FOG_START + 2] = Float.floatToRawIntBits(fog.getBlue());
+    frameData[FOG_START + 3] = Float.floatToRawIntBits(fog.getAlpha());
+    frameData[FOG_START + 4] = target.getFogMode().ordinal();
+    frameData[FOG_START + 5] = Float.floatToRawIntBits(target.getFogStart());
+    frameData[FOG_START + 6] = Float.floatToRawIntBits(target.getFogEnd());
+    frameData[FOG_START + 7] = Float.floatToRawIntBits(target.getFogDensity());
   }
 
   private static int kindOf(FlixelLight.Type type) {

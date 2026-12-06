@@ -39,14 +39,15 @@ import java.util.Arrays;
  * <ul>
  *   <li>{@code Flixel3dVertexInput} and {@code Flixel3dVertexOutput}, the structs that carry a vertex (position,
  *       normal and texture coordinate) through the pipeline.</li>
- *   <li>Bind group 0, owned by the renderer: {@code flixelFrame} (camera matrices, camera position, ambient color
- *       and lights), {@code flixelObject} (the model and normal matrices, and the tint and texture coordinate
+ *   <li>Bind group 0, owned by the renderer: {@code flixelFrame} (camera matrices, camera position, ambient color,
+ *       lights and fog), {@code flixelObject} (the model and normal matrices, and the tint and texture coordinate
  *       transform of one draw, which sprites use to show one frame of a sheet), {@code flixelMaterial} (the base
  *       color),
  *       {@code flixelTexture} and {@code flixelSampler}.</li>
  *   <li>The default vertex entry point {@value #DEFAULT_VERTEX_ENTRY}, and the helpers
  *       {@code flixel3d_base_color(uv)}, {@code flixel3d_uv(uv)}, {@code flixel3d_light(normal, worldPosition)},
- *       {@code flixel3d_to_linear(color)} and {@code flixel3d_to_srgb(color)}.</li>
+ *       {@code flixel3d_to_linear(color)}, {@code flixel3d_to_srgb(color)} and
+ *       {@code flixel3d_apply_fog(color, worldPosition)}.</li>
  * </ul>
  *
  * <p>Your file supplies the rest. It must contain a fragment entry point named {@value #FRAGMENT_ENTRY}. It may
@@ -71,6 +72,14 @@ import java.util.Arrays;
  *   return vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * stepped), base.a);
  * }
  * }</pre>
+ *
+ * <h2>Fog</h2>
+ *
+ * <p>The scene's fog ({@link FlixelScene3d#setLinearFog(float, float)} and
+ * {@link FlixelScene3d#setExponentialFog(float)}) is in the frame uniform, and the built-in shaders apply it last. A
+ * custom shader gets the same fog by ending its {@code fs_main} with
+ * {@code return flixel3d_apply_fog(color, in.worldPosition);}, and can read how thick it is with
+ * {@code flixel3d_fog_amount(worldPosition)}. Without fog, both leave the color as it is.
  *
  * <p>Think of the preamble as a film set and the shader file as the scene being shot: the set (camera, lights,
  * props) is always built the same way, and each file only describes what happens on it.
@@ -121,7 +130,7 @@ public final class FlixelWgsl3d {
           // build if the two ever differ.
           //
           // Bind group 0 belongs to the renderer and is bound for every draw:
-          //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
+          //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights and fog)
           //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint and texture transform of one draw)
           //   binding 2: Flixel3dMaterial uniform (the material's base color and alpha cutoff)
           //   binding 3: the material's texture (a white pixel when the material has none)
@@ -146,6 +155,12 @@ public final class FlixelWgsl3d {
 
           // The light kind of a directional light, like the sun: same direction everywhere, no position.
           const FLIXEL3D_LIGHT_DIRECTIONAL: u32 = 0u;
+
+          // The fog kinds of a scene (FlixelScene3d.FogMode): no fog, fog that thickens evenly between a start and an end
+          // distance, and fog that thickens exponentially with the distance.
+          const FLIXEL3D_FOG_NONE: u32 = 0u;
+          const FLIXEL3D_FOG_LINEAR: u32 = 1u;
+          const FLIXEL3D_FOG_EXPONENTIAL: u32 = 2u;
 
           // One light of the scene.
           struct Flixel3dLight {
@@ -181,6 +196,16 @@ public final class FlixelWgsl3d {
             ambient: vec4f,
             // The lights of the scene (FLIXEL3D_MAX_LIGHTS of them). Only the first lightCount entries are valid.
             lights: array<Flixel3dLight, 8>,
+            // The fog color, as it appears on screen (sRGB). The alpha is not used.
+            fogColor: vec4f,
+            // The fog kind, such as FLIXEL3D_FOG_LINEAR.
+            fogMode: u32,
+            // Where linear fog starts, in meters from the camera.
+            fogStart: f32,
+            // Where linear fog hides everything, in meters from the camera.
+            fogEnd: f32,
+            // How quickly exponential fog thickens, per meter.
+            fogDensity: f32,
           }
 
           // Everything that belongs to the object being drawn.
@@ -274,6 +299,25 @@ public final class FlixelWgsl3d {
             }
             return total;
           }
+
+          // Returns how much fog covers a point, from 0 (none) to 1 (only fog), from its distance to the camera.
+          fn flixel3d_fog_amount(worldPosition: vec3f) -> f32 {
+            let distance = length(worldPosition - flixelFrame.cameraPosition);
+            if (flixelFrame.fogMode == FLIXEL3D_FOG_LINEAR) {
+              let range = max(flixelFrame.fogEnd - flixelFrame.fogStart, 0.0001);
+              return clamp((distance - flixelFrame.fogStart) / range, 0.0, 1.0);
+            }
+            if (flixelFrame.fogMode == FLIXEL3D_FOG_EXPONENTIAL) {
+              return clamp(1.0 - exp(-flixelFrame.fogDensity * distance), 0.0, 1.0);
+            }
+            return 0.0;
+          }
+
+          // Mixes a color (as it appears on screen) with the scene's fog color, by how much fog covers worldPosition. The
+          // alpha is kept. Call it last in fs_main: return flixel3d_apply_fog(color, in.worldPosition);
+          fn flixel3d_apply_fog(color: vec4f, worldPosition: vec3f) -> vec4f {
+            return vec4f(mix(color.rgb, flixelFrame.fogColor.rgb, flixel3d_fog_amount(worldPosition)), color.a);
+          }
           """;
 
   /** The name of the fragment entry point every 3D shader file must define. */
@@ -304,7 +348,7 @@ public final class FlixelWgsl3d {
   public static final String ALPHA_MODE_CONSTANT = "flixel3d_alpha_mode";
 
   /** The byte size of the {@code Flixel3dFrame} uniform at binding 0 of group 0. */
-  public static final int FRAME_SIZE = 736;
+  public static final int FRAME_SIZE = 768;
 
   /** The byte size of the {@code Flixel3dObject} uniform at binding 1 of group 0. */
   public static final int OBJECT_SIZE = 160;
@@ -314,6 +358,9 @@ public final class FlixelWgsl3d {
 
   /** The byte size of one {@code Flixel3dLight} inside the frame uniform. */
   public static final int LIGHT_SIZE = 64;
+
+  /** The byte offset of the fog color inside the frame uniform; the fog mode, start, end and density follow it. */
+  public static final int FOG_OFFSET = 736;
 
   /** The byte offset of the first light inside the frame uniform. */
   public static final int LIGHTS_OFFSET = 224;

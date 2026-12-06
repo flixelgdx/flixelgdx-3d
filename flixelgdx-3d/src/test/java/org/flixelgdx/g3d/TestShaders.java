@@ -75,6 +75,15 @@ final class TestShaders {
       }
       """;
 
+  static final String FOGGY = """
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        let base = flixel3d_base_color(in.uv);
+        let thick = flixel3d_fog_amount(in.worldPosition);
+        return flixel3d_apply_fog(vec4f(base.rgb * (1.0 - thick * 0.5), base.a), in.worldPosition);
+      }
+      """;
+
   static final String BROKEN = """
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {

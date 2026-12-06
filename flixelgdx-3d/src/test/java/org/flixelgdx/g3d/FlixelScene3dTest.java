@@ -229,4 +229,28 @@ class FlixelScene3dTest {
     assertEquals(0, scene.getResolutionHeight());
     scene.destroy();
   }
+
+  @Test
+  void fogIsOffByDefaultAndCanBeLinearOrExponential() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    assertSame(FlixelScene3d.FogMode.NONE, scene.getFogMode());
+    assertEquals(0.5f, scene.getFogColor().getRed());
+    assertSame(scene, scene.setLinearFog(2f, 10f));
+    assertSame(FlixelScene3d.FogMode.LINEAR, scene.getFogMode());
+    assertEquals(2f, scene.getFogStart());
+    assertEquals(10f, scene.getFogEnd());
+    assertSame(scene, scene.setExponentialFog(0.25f).setFogColor(FlixelColor.BLUE));
+    assertSame(FlixelScene3d.FogMode.EXPONENTIAL, scene.getFogMode());
+    assertEquals(0.25f, scene.getFogDensity());
+    assertEquals(FlixelColor.BLUE.getRgba8888(), scene.getFogColor().getRgba8888());
+    assertThrows(IllegalArgumentException.class, () -> scene.setLinearFog(-1f, 10f));
+    assertThrows(IllegalArgumentException.class, () -> scene.setLinearFog(5f, 5f));
+    assertThrows(IllegalArgumentException.class, () -> scene.setLinearFog(0f, Float.POSITIVE_INFINITY));
+    assertThrows(IllegalArgumentException.class, () -> scene.setExponentialFog(-0.1f));
+    assertThrows(IllegalArgumentException.class, () -> scene.setExponentialFog(Float.NaN));
+    assertSame(FlixelScene3d.FogMode.EXPONENTIAL, scene.getFogMode(), "a rejected value changes nothing");
+    assertSame(scene, scene.clearFog());
+    assertSame(FlixelScene3d.FogMode.NONE, scene.getFogMode());
+    scene.destroy();
+  }
 }

@@ -389,6 +389,32 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void foggedBuiltInAndCustomShadersDrawWithoutValidationErrors() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelShader3d foggy = new FlixelShader3d(TestShaders.FOGGY, "foggy");
+    FlixelMaterial custom = new FlixelMaterial(foggy);
+    FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);
+    FlixelMaterial unlit = FlixelMaterial.unlit(FlixelColor.WHITE).setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+    scene.add(new FlixelModel(mesh, custom, -1.5f, 0f, 0f));
+    scene.add(new FlixelModel(mesh, lit));
+    scene.add(new FlixelModel(mesh, unlit, 1.5f, 0f, 0f));
+    scene.setLinearFog(1f, 8f).setFogColor(FlixelColor.GRAY);
+    assertFrameIsValid();
+    assertTrue(foggy.isValid());
+    assertEquals(3, renderer().getFrameDraws());
+    scene.setExponentialFog(0.3f);
+    assertFrameIsValid();
+    scene.clearFog();
+    assertFrameIsValid();
+    assertEquals(3, renderer().getFrameDraws());
+    foggy.destroy();
+    mesh.destroy();
+    custom.destroy();
+    lit.destroy();
+    unlit.destroy();
+  }
+
+  @Test
   void theExternalPassIsGivenBackEvenWhenAChildThrows() {
     scene.add(new FlixelBasic3d() {
       @Override

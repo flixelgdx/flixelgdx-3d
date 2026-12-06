@@ -6,7 +6,7 @@
 // build if the two ever differ.
 //
 // Bind group 0 belongs to the renderer and is bound for every draw:
-//   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color and lights)
+//   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights and fog)
 //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint and texture transform of one draw)
 //   binding 2: Flixel3dMaterial uniform (the material's base color and alpha cutoff)
 //   binding 3: the material's texture (a white pixel when the material has none)
@@ -31,6 +31,12 @@ const FLIXEL3D_MAX_LIGHTS: u32 = 8u;
 
 // The light kind of a directional light, like the sun: same direction everywhere, no position.
 const FLIXEL3D_LIGHT_DIRECTIONAL: u32 = 0u;
+
+// The fog kinds of a scene (FlixelScene3d.FogMode): no fog, fog that thickens evenly between a start and an end
+// distance, and fog that thickens exponentially with the distance.
+const FLIXEL3D_FOG_NONE: u32 = 0u;
+const FLIXEL3D_FOG_LINEAR: u32 = 1u;
+const FLIXEL3D_FOG_EXPONENTIAL: u32 = 2u;
 
 // One light of the scene.
 struct Flixel3dLight {
@@ -66,6 +72,16 @@ struct Flixel3dFrame {
   ambient: vec4f,
   // The lights of the scene (FLIXEL3D_MAX_LIGHTS of them). Only the first lightCount entries are valid.
   lights: array<Flixel3dLight, 8>,
+  // The fog color, as it appears on screen (sRGB). The alpha is not used.
+  fogColor: vec4f,
+  // The fog kind, such as FLIXEL3D_FOG_LINEAR.
+  fogMode: u32,
+  // Where linear fog starts, in meters from the camera.
+  fogStart: f32,
+  // Where linear fog hides everything, in meters from the camera.
+  fogEnd: f32,
+  // How quickly exponential fog thickens, per meter.
+  fogDensity: f32,
 }
 
 // Everything that belongs to the object being drawn.
@@ -158,4 +174,23 @@ fn flixel3d_light(normal: vec3f, worldPosition: vec3f) -> vec3f {
     }
   }
   return total;
+}
+
+// Returns how much fog covers a point, from 0 (none) to 1 (only fog), from its distance to the camera.
+fn flixel3d_fog_amount(worldPosition: vec3f) -> f32 {
+  let distance = length(worldPosition - flixelFrame.cameraPosition);
+  if (flixelFrame.fogMode == FLIXEL3D_FOG_LINEAR) {
+    let range = max(flixelFrame.fogEnd - flixelFrame.fogStart, 0.0001);
+    return clamp((distance - flixelFrame.fogStart) / range, 0.0, 1.0);
+  }
+  if (flixelFrame.fogMode == FLIXEL3D_FOG_EXPONENTIAL) {
+    return clamp(1.0 - exp(-flixelFrame.fogDensity * distance), 0.0, 1.0);
+  }
+  return 0.0;
+}
+
+// Mixes a color (as it appears on screen) with the scene's fog color, by how much fog covers worldPosition. The
+// alpha is kept. Call it last in fs_main: return flixel3d_apply_fog(color, in.worldPosition);
+fn flixel3d_apply_fog(color: vec4f, worldPosition: vec3f) -> vec4f {
+  return vec4f(mix(color.rgb, flixelFrame.fogColor.rgb, flixel3d_fog_amount(worldPosition)), color.a);
 }

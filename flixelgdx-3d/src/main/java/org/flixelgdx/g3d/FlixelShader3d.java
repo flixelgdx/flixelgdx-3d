@@ -63,24 +63,25 @@ import java.util.Objects;
 public final class FlixelShader3d {
 
   private static final String UNLIT_SOURCE = """
-      // The built-in unlit shader: the base color times the texture, with no lighting.
+      // The built-in unlit shader: the base color times the texture, with no lighting, then the scene's fog.
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        return flixel3d_base_color(in.uv);
+        return flixel3d_apply_fog(flixel3d_base_color(in.uv), in.worldPosition);
       }
       """;
 
   private static final String LIT_SOURCE = """
       // The built-in lit shader: the base color times the texture, lit by the scene's ambient color and lights
       // with Lambert's rule (a surface gets brighter the more directly it faces a light). The lighting happens in
-      // linear space, then the color is turned back into how it appears on screen.
+      // linear space, then the color is turned back into how it appears on screen, and the scene's fog is mixed in.
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
         let base = flixel3d_base_color(in.uv);
         let light = flixel3d_light(in.normal, in.worldPosition);
-        return vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * light), base.a);
+        let lit = vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * light), base.a);
+        return flixel3d_apply_fog(lit, in.worldPosition);
       }
       """;
 

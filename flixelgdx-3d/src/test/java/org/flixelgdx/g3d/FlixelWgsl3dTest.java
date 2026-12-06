@@ -113,6 +113,28 @@ class FlixelWgsl3dTest {
   }
 
   @Test
+  void theFogFollowsTheLightsInTheFrameUniform() {
+    FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
+    assertEquals(FlixelWgsl3d.FOG_OFFSET, frame.getOffset(frame.find("fogColor")));
+    assertEquals(FlixelWgsl3d.FOG_OFFSET + 16, frame.getOffset(frame.find("fogMode")));
+    assertEquals(FlixelWgsl3d.FOG_OFFSET + 20, frame.getOffset(frame.find("fogStart")));
+    assertEquals(FlixelWgsl3d.FOG_OFFSET + 24, frame.getOffset(frame.find("fogEnd")));
+    assertEquals(FlixelWgsl3d.FOG_OFFSET + 28, frame.getOffset(frame.find("fogDensity")));
+    assertEquals(FlixelWgsl3d.FRAME_SIZE, FlixelWgsl3d.FOG_OFFSET + 32);
+    assertEquals(FlixelWgsl3d.LIGHTS_OFFSET + FlixelWgsl3d.MAX_LIGHTS * FlixelWgsl3d.LIGHT_SIZE,
+        FlixelWgsl3d.FOG_OFFSET);
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_FOG_NONE: u32 = "
+        + FlixelScene3d.FogMode.NONE.ordinal() + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_FOG_LINEAR: u32 = "
+        + FlixelScene3d.FogMode.LINEAR.ordinal() + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_FOG_EXPONENTIAL: u32 = "
+        + FlixelScene3d.FogMode.EXPONENTIAL.ordinal() + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_apply_fog(color: vec4f, worldPosition: vec3f) -> vec4f"));
+    assertTrue(FlixelShader3d.unlit().getSource().contains("flixel3d_apply_fog("));
+    assertTrue(FlixelShader3d.lit().getSource().contains("flixel3d_apply_fog("));
+  }
+
+  @Test
   void theObjectUniformCarriesTheTintAndTextureTransformAfterTheMatrices() {
     FlixelWgslLayout object = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dObject");
     assertEquals(64, object.getOffset(object.find("normal")));

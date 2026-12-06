@@ -126,6 +126,12 @@ import java.util.function.Predicate;
  * }
  * }</pre>
  *
+ * <h2>Fog</h2>
+ *
+ * <p>{@link #setLinearFog(float, float)} and {@link #setExponentialFog(float)} fade far surfaces into
+ * {@link #getFogColor()}. The built-in lit and unlit shaders (and sprites) apply it, and custom shaders get it with
+ * {@code flixel3d_apply_fog(...)} (see {@link FlixelWgsl3d}).
+ *
  * <p>{@link #destroy()} destroys the 3D children and the camera, and frees the targets. Meshes and materials are
  * not destroyed, because they may be shared (see {@link FlixelModel#destroy()}).
  */
@@ -139,6 +145,7 @@ public class FlixelScene3d extends FlixelObject {
   private final FlixelColor ambientColor = new FlixelColor(0.25f, 0.25f, 0.25f, 1f);
   private final FlixelColor backgroundColor = new FlixelColor(0f, 0f, 0f, 0f);
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
+  private final FlixelColor fogColor = new FlixelColor(0.5f, 0.5f, 0.5f, 1f);
   private final FlixelRay ray = new FlixelRay();
   private final FlixelMatrix inverseCombined = new FlixelMatrix();
   private final FlixelVector3 nearPoint = new FlixelVector3();
@@ -160,6 +167,10 @@ public class FlixelScene3d extends FlixelObject {
   private int drawnCount;
   private int culledCount;
   private float screenRayLength;
+  private FogMode fogMode = FogMode.NONE;
+  private float fogStart;
+  private float fogEnd;
+  private float fogDensity;
 
   private boolean antialiasing;
   private boolean registered;
@@ -611,6 +622,74 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
+   * Fills the distance with fog that starts at one distance from the camera and hides everything past another.
+   *
+   * <p>Between the two distances, surfaces fade evenly into {@link #getFogColor()}. Fog hides the edge of the world,
+   * sets a mood, and lets far objects be culled without popping into view. Set the background color to the fog color
+   * so the sky matches the fog.
+   *
+   * <pre>{@code
+   * scene.setLinearFog(5f, 25f).setFogColor(FlixelColor.GRAY);
+   * scene.setBackgroundColor(FlixelColor.GRAY);
+   * }</pre>
+   *
+   * @param start The distance where fog starts, in meters from the camera.
+   * @param end The distance where fog hides everything, in meters from the camera. Must be greater than
+   *     {@code start}.
+   * @return This scene, for chaining.
+   * @throws IllegalArgumentException If {@code start} is negative or {@code end} is not greater than {@code start}.
+   */
+  public @NotNull FlixelScene3d setLinearFog(float start, float end) {
+    if (!(start >= 0f && end > start) || Float.isInfinite(end)) {
+      throw new IllegalArgumentException("Linear fog needs 0 <= start < end, not " + start + " and " + end + ".");
+    }
+    fogMode = FogMode.LINEAR;
+    fogStart = start;
+    fogEnd = end;
+    return this;
+  }
+
+  /**
+   * Fills the distance with fog that thickens quickly near the camera and slowly far away, like real mist.
+   *
+   * <p>A surface at distance {@code d} is covered by {@code 1 - e^(-density * d)} of fog: with a density of 0.1, a
+   * surface 10 meters away is about 63% fog, and one 30 meters away about 95%.
+   *
+   * @param density How quickly the fog thickens, per meter.
+   * @return This scene, for chaining.
+   * @throws IllegalArgumentException If the density is negative or not a number.
+   */
+  public @NotNull FlixelScene3d setExponentialFog(float density) {
+    if (!(density >= 0f) || Float.isInfinite(density)) {
+      throw new IllegalArgumentException("Fog density cannot be negative: " + density + ".");
+    }
+    fogMode = FogMode.EXPONENTIAL;
+    fogDensity = density;
+    return this;
+  }
+
+  /**
+   * Turns fog off.
+   *
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d clearFog() {
+    fogMode = FogMode.NONE;
+    return this;
+  }
+
+  /**
+   * Sets the fog color by copying another color.
+   *
+   * @param color The new fog color, as it appears on screen. Its alpha is not used.
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d setFogColor(@NotNull FlixelColor color) {
+    fogColor.set(color);
+    return this;
+  }
+
+  /**
    * Replaces the camera the scene is seen through. The old camera is not destroyed.
    *
    * @param camera The new camera.
@@ -732,6 +811,31 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
+   * Returns the color fog fades surfaces into. It is the scene's own object: changing it changes the scene.
+   *
+   * @return The live fog color, a middle gray by default.
+   */
+  public @NotNull FlixelColor getFogColor() {
+    return fogColor;
+  }
+
+  public @NotNull FogMode getFogMode() {
+    return fogMode;
+  }
+
+  public float getFogStart() {
+    return fogStart;
+  }
+
+  public float getFogEnd() {
+    return fogEnd;
+  }
+
+  public float getFogDensity() {
+    return fogDensity;
+  }
+
+  /**
    * Returns whether meshes out of the camera's view are skipped.
    *
    * @return {@code true} (the default) when the scene culls.
@@ -825,5 +929,15 @@ public class FlixelScene3d extends FlixelObject {
    */
   public int getTargetHeight() {
     return targetHeight;
+  }
+
+  /** The kinds of fog a scene can have. The built-in shaders and {@code flixel3d_apply_fog(...)} apply it. */
+  public enum FogMode {
+    /** No fog. */
+    NONE,
+    /** Fog that thickens evenly between a start and an end distance ({@link #setLinearFog(float, float)}). */
+    LINEAR,
+    /** Fog that thickens exponentially with the distance ({@link #setExponentialFog(float)}). */
+    EXPONENTIAL
   }
 }
