@@ -14,8 +14,8 @@
 > [!WARNING]
 > FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
 > models) with simple materials, see-through and cut-out surfaces, a 3D camera, directional lights and a depth buffer,
-> skips what the camera cannot see, and has arcade physics with raycasts and mouse picking (see
-> [What exists today](#what-exists-today)). Animation is still being built.
+> skips what the camera cannot see, has arcade physics with raycasts and mouse picking, animated 3D sprites, fog and
+> a low-resolution mode (see [What exists today](#what-exists-today)). Model animation is still being built.
 
 ---
 
@@ -68,6 +68,14 @@ the web), and its shaders are written in WGSL.
 - **Raycasts and picking**: `FlixelRay` tests rays against boxes, spheres and triangles, and
   `scene.raycast(...)` and `scene.raycastScreen(x, y, hit)` find the nearest object a ray or the mouse points at,
   against hitboxes or, when asked, against a model's triangles. The result goes into a `FlixelRaycastHit` you reuse.
+- **3D sprites**: `FlixelSprite3d` shows a frame of a 2D sprite sheet or atlas in the 3D world, with the framework's
+  own frames and `FlixelAnimationController`. It is sized from the frame in pixels per meter, stands on its anchor
+  (the bottom center by default), and can face the camera (`SPHERICAL`), turn around the up axis only like the
+  enemies of classic shooters (`CYLINDRICAL`, the default), or keep its own rotation (`NONE`). It cuts out
+  transparent pixels by default, and can be blended, tinted, flipped and lit.
+- **Retro looks**: `scene.setResolution(320, 180)` renders the 3D world with a fixed number of big, sharp pixels, and
+  `setLinearFog(...)` and `setExponentialFog(...)` fade the distance into a fog color, in the built-in shaders and in
+  custom ones through `flixel3d_apply_fog(...)`.
 
 ```java
 public class PlayState extends FlixelState {
@@ -138,6 +146,31 @@ public class BounceState extends FlixelState {
 }
 ```
 
+An animated pixel-art character standing on a 3D floor, in a foggy, low-resolution world:
+
+```java
+public class ForestState extends FlixelState {
+
+  @Override
+  public void create() {
+    FlixelScene3d scene = new FlixelScene3d();
+    scene.setResolution(320, 180);                     // Chunky pixels, like an early 3D console.
+    scene.setLinearFog(4f, 20f).setFogColor(FlixelColor.GRAY);
+    scene.setBackgroundColor(FlixelColor.GRAY);        // The sky matches the fog.
+    scene.getCamera().setPosition(0f, 1.5f, 4f).lookAt(0f, 0.5f, 0f);
+    scene.add(new FlixelModel(FlixelMesh.plane(40f, 40f), FlixelMaterial.unlit(FlixelColor.GREEN)));
+
+    FlixelSprite3d hero = new FlixelSprite3d(0f, 0f, 0f);
+    hero.loadGraphic(Flixel.files.internal("images/hero.png"), 32, 32).setPixelsPerUnit(32f); // 1 meter tall.
+    hero.animation.add("walk", new int[] {0, 1, 2, 3}, 8, true);
+    hero.animation.play("walk");
+    scene.add(hero); // Its feet are on the floor, and it turns to face the camera.
+
+    add(scene);
+  }
+}
+```
+
 ## Planned features
 
 The work is split into a shared foundation and two tracks built on top of it.
@@ -152,9 +185,9 @@ The work is split into a shared foundation and two tracks built on top of it.
 
 **Stylized track**
 
-- Billboard sprites
-- Toon shading
-- Retro looks
+- Billboard sprites (done)
+- Low-resolution rendering and fog (done)
+- Toon shading, outlines and a retro preset
 
 **Realistic track**
 

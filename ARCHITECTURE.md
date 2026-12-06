@@ -4,8 +4,9 @@ FlixelGDX 3D is the 3D extension for [FlixelGDX](https://github.com/flixelgdx/fl
 it is put together and why.
 
 > [!NOTE]
-> The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
-> culling and transparency), static glTF loading, arcade physics and raycasts exist (see
+> The extension is in its second phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
+> culling and transparency), static glTF loading, arcade physics, raycasts, 3D sprites, fog and low-resolution
+> scenes exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -119,8 +120,9 @@ add(scene);
    rendered, and calls `endExternalPass()` in a `finally` block, so the encoder is always given back. For each
    scene it:
    1. makes sure its color target (a framework render target, `RGBA8_UNORM`, sized to the scene's size times the
-      render scale) and its depth target (`DEPTH24_PLUS`) match that size, recreating both when it changed;
-   2. writes the frame uniform (camera, ambient color, lights) into the uniform ring;
+      render scale, or to its fixed resolution) and its depth target (`DEPTH24_PLUS`) match that size, recreating
+      both when it changed;
+   2. writes the frame uniform (camera, ambient color, lights, fog) into the uniform ring;
    3. opens a pass that clears the color target to the background color and the depth target to 1;
    4. calls `draw3d(...)` on every child that exists and is visible, which ends up in `drawMesh(...)`: meshes out of
       view are skipped, solid and cut-out meshes are recorded right away, and blended meshes are kept aside;
@@ -143,8 +145,8 @@ mirroring the 2D contract:
 
 | Group / binding | Name | What | How it is bound |
 |-----------------|------|------|-----------------|
-| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights (736 bytes) | Uniform ring, dynamic offset per scene |
-| 0 / 1 | `flixelObject` | Model matrix and normal matrix (112 bytes) | Uniform ring, dynamic offset per draw |
+| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights, fog (768 bytes) | Uniform ring, dynamic offset per scene |
+| 0 / 1 | `flixelObject` | Model and normal matrices, a tint and a texture coordinate transform (160 bytes) | Uniform ring, dynamic offset per draw |
 | 0 / 2 | `flixelMaterial` | Base color and alpha cutoff (32 bytes) | The material's own small buffer, written when the color changes |
 | 0 / 3 | `flixelTexture` | The material's texture, or a white pixel | Material bind group |
 | 0 / 4 | `flixelSampler` | The material's filter (by default the texture's smooth flag) and wrap modes | Material bind group, one shared sampler per combination |
@@ -168,6 +170,18 @@ fit. Nothing else is created while drawing:
 stored as it appears on screen (sRGB) in `RGBA8_UNORM`, and `fs_main` returns such a color with straight alpha. The
 lit shader converts to linear light with `flixel3d_to_linear(...)`, lights with `flixel3d_light(...)` and converts
 back with `flixel3d_to_srgb(...)`, so lighting adds up correctly without changing the framework's formats.
+
+The **tint and texture coordinate transform** of `flixelObject` are per draw: models send white and the whole texture,
+and sprites send their color and the rectangle of their current frame (mirrored for flips, turned back for frames
+packed rotated in an atlas). The default vertex entry point applies the transform with `flixel3d_uv(uv)`, and
+`flixel3d_base_color(uv)` multiplies the tint in, so a custom `vs_main` should pass its texture coordinate through
+`flixel3d_uv(...)` too.
+
+**Fog** is part of `flixelFrame`: a color, a mode (none, linear between a start and an end distance, or exponential
+with a density) and its values, set with `FlixelScene3d.setLinearFog(...)`, `setExponentialFog(...)` and
+`clearFog()`. The built-in shaders end with `flixel3d_apply_fog(color, worldPosition)`, which mixes the on-screen
+color toward the fog color by `flixel3d_fog_amount(worldPosition)` (measured from the camera's position); custom
+shaders call it the same way.
 
 There is **no MSAA** yet: the scene targets have one sample, like the framework's render targets.
 
@@ -209,6 +223,45 @@ do not write depth.
 **Mirrored meshes**: a world matrix with a negative determinant turns counterclockwise front faces clockwise, so
 those draws use a pipeline whose front face is clockwise. `FlixelObject3d` works the sign out only when it rebuilds
 its world matrix; `drawMesh(...)` without the flag works it out from the matrix on every call.
+
+### 3D sprites (`org.flixelgdx.g3d`)
+
+`FlixelSprite3d` is a flat picture in the 3D world. It reuses the framework's 2D pieces instead of copying them:
+
+- **Frames and animations.** The sprite holds a plain 2D `FlixelSprite` that is never added to a state or drawn
+  (`getFrameSprite()`). `loadGraphic(...)`, `loadSparrowAtlas(...)` and `loadFrames(...)` load into it with the
+  framework's own code, `animation` is its `FlixelAnimationController` (the controller needs a 2D sprite as its
+  owner, which is why the inner sprite exists), and `update(...)` advances it. The 3D sprite reads the current
+  `FlixelFrame` and places it exactly like the 2D renderer does: trimmed frames sit inside their untrimmed box,
+  flips mirror around that box, and per-animation offsets apply.
+- **Size and anchor.** The frame's pixels become meters through `getPixelsPerUnit()` (100 by default), then the
+  object's scale. The anchor (`setAnchor(x, y)`, fractions of the untrimmed frame from its bottom-left) sits on the
+  position; it starts at the bottom center, so a character stands on the floor. `updateHitbox()` (run when a graphic
+  loads) gives a box as wide and deep as the frame is wide, around the anchor.
+- **Billboards.** `getDrawMatrix(camera, out)` builds the matrix that places the shared unit quad (`getQuad()`) while
+  the scene draws, from that scene's camera, without allocating. `NONE` uses the object's world matrix;
+  `SPHERICAL` uses the camera's right, up and back axes, so the picture stays parallel to the screen; `CYLINDRICAL`
+  (the default) keeps up as `+y` and turns the picture toward the camera's heading on the ground (its back axis
+  flattened, or its up axis when it looks straight down). Billboard modes use the world position and the sprite's
+  own scale, and ignore rotations.
+- **Drawing.** Every sprite draws the same quad mesh. Its material (unlit, double-sided, `MASK` with a 0.5 cutoff;
+  `setLit(...)`, `setAlphaMode(...)` and `setMaterial(...)` change it) never changes per frame: the frame rectangle,
+  the flips and the tint travel in the per-draw object uniform. So all sprites with the same shader and alpha mode
+  share one pipeline, and each sprite is one indexed draw with its own uniform slice. Sprites go through
+  `drawMesh(...)` like any mesh, so they are frustum-culled by the quad's box and, when blended, sorted by distance.
+
+There is no dynamic batching that merges many sprites into one vertex buffer: per-sprite tints, flips, culling and
+far-to-near sorting of blended sprites all work per draw today, and a merged buffer would need a new vertex layout and
+would lose the per-sprite sorting. Instancing, planned for the realistic track, is the better fit for very large
+numbers of sprites.
+
+### Low-resolution scenes
+
+`FlixelScene3d.setResolution(width, height)` gives the color and depth targets a fixed size, independent of the
+scene's size and the render scale, and the scene is then scaled up with nearest filtering (even with antialiasing on)
+when it draws through the 2D batch. The targets are only recreated when the size changes; `clearResolution()` goes
+back to the scene's size times the render scale. The camera's aspect ratio still comes from the scene's size, and
+`raycastScreen(...)` measures points in the scene's own size, so picking is not affected by the resolution.
 
 ### glTF models (`org.flixelgdx.g3d`)
 
@@ -350,7 +403,7 @@ The 3D types mirror the 2D hierarchy, so a FlixelGDX developer already knows how
 | `FlixelBasic`    | `FlixelBasic3d`     | The default implementation of that contract.             |
 | `FlixelObject`   | `FlixelObject3d`    | Position, rotation (a quaternion), scale and velocity.   |
 | `FlixelSprite`   | `FlixelModel`       | A 3D object drawn from a mesh.                           |
-|                  | `FlixelSprite3d`    | A flat sprite placed in 3D space.                        |
+|                  | `FlixelSprite3d`    | A flat sprite placed in 3D space (done).                 |
 
 3D objects are only added to a `FlixelScene3d`, which only accepts `IFlixelBasic3d`. If a 3D object ends up in a 2D
 state anyway, `FlixelBasic3d.draw(FlixelBatch)` warns once in debug mode, so the mistake never shows up as an object
@@ -388,7 +441,8 @@ optional module.
 
 1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials, depth, static glTF
    loading, frustum culling, transparency and arcade physics (all done).
-2. **Stylized track**: billboard sprites, toon shading, and retro looks.
+2. **Stylized track**: billboard sprites, low-resolution scenes and fog (done); toon shading, outlines and a retro
+   preset (next).
 3. **Realistic track**: PBR, shadows, skinning, and instancing.
 
 ## Build system
