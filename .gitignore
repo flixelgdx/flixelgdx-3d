@@ -53,3 +53,6 @@ Thumbs.db
 *~
 *.*#
 *#*#
+
+## Local settings (machine-specific paths, such as flixelgdx.dir):
+local.properties

@@ -125,9 +125,10 @@ Full rigid-body physics may come later as an optional module.
 
 The build uses **Gradle** with the **Kotlin DSL**, set up the same way as the framework's.
 
-- **`settings.gradle.kts`**: Declares the module and the repositories. If a `../flixelgdx` checkout sits next to
-  this repository, it is included as a composite build, so the extension builds against the local framework
-  source instead of a published version (see [COMPILING.md](COMPILING.md)).
+- **`settings.gradle.kts`**: Declares the module and the repositories. It includes a local framework checkout as a
+  composite build, so the extension builds against the framework source instead of a published version: the path
+  from `flixelgdx.dir` (a Gradle property, `local.properties`, or the `FLIXELGDX_DIR` environment variable), or else a
+  `../flixelgdx` checkout next to this repository (see [COMPILING.md](COMPILING.md)).
 - **`build.gradle.kts`**: The root aggregator. It registers the `javadocAll` task and nothing else.
 - **`build-logic/`**: Convention plugins for the Java 25 toolchain, Spotless, jlint, Javadoc settings, and Maven
   Central publishing.

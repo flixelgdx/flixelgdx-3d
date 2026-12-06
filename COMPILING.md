@@ -93,13 +93,30 @@ git clone https://github.com/flixelgdx/flixelgdx.git
 cd flixelgdx-3d
 ```
 
-You can also pass the framework explicitly, for example when it lives somewhere else:
+### Building against a framework checkout somewhere else
 
-```bash
-./gradlew build --include-build /path/to/flixelgdx
-```
+When the framework lives somewhere other than `../flixelgdx` (for example a second worktree on another branch),
+point the build at it. The first of these that is set wins, and each one replaces the `../flixelgdx` check:
 
-Remove or rename the `../flixelgdx` directory to go back to resolving the framework from a repository.
+1. The `flixelgdx.dir` Gradle property, for one build:
+   ```bash
+   ./gradlew build -Pflixelgdx.dir=/path/to/flixelgdx
+   ```
+2. `flixelgdx.dir` in a `local.properties` file at the root of this repository, for every build on your machine
+   (the file is ignored by Git):
+   ```properties
+   flixelgdx.dir=/path/to/flixelgdx
+   ```
+3. The `FLIXELGDX_DIR` environment variable:
+   ```bash
+   FLIXELGDX_DIR=/path/to/flixelgdx ./gradlew build
+   ```
+
+A relative path is resolved against this repository's root. The build stops with an error when the path is not a
+FlixelGDX checkout, instead of silently falling back to a published version.
+
+Remove or rename the `../flixelgdx` directory (and leave the settings above unset) to go back to resolving the
+framework from a repository.
 
 > [!TIP]
 > The build keeps Gradle's console output quiet. Add `--console=plain` (or `-i` for much more detail) to see which
@@ -201,6 +218,8 @@ to avoid that.
   configured in [`settings.gradle.kts`](settings.gradle.kts), and no sibling `../flixelgdx` checkout is present.
 - **Fix**: clone the framework next to this repository (`../flixelgdx`), as described in
   [Building against a local framework checkout automatically](#building-against-a-local-framework-checkout-automatically),
+  or point `flixelgdx.dir` at a checkout elsewhere
+  ([Building against a framework checkout somewhere else](#building-against-a-framework-checkout-somewhere-else)),
   so the framework builds from source instead of being resolved from a repository.
 
 ### Spotless failures
