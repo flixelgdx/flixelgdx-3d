@@ -1,0 +1,181 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.Flixel;
+import org.flixelgdx.FlixelConfig;
+import org.flixelgdx.graphics.FlixelNoopGraphicsManager;
+import org.flixelgdx.manager.FlixelManager;
+import org.flixelgdx.util.FlixelColor;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class FlixelScene3dTest {
+
+  private static FlixelModel box() {
+    return new FlixelModel(FlixelMesh.box(1f), FlixelMaterial.unlit(FlixelColor.WHITE));
+  }
+
+  @Test
+  void aNewSceneFillsTheGameAndHasACameraALightAndATransparentBackground() {
+    FlixelConfig saved = Flixel.config;
+    Flixel.config = new FlixelConfig.Builder("Scene test").size(320, 180).build();
+    FlixelScene3d scene;
+    try {
+      scene = new FlixelScene3d();
+    } finally {
+      Flixel.config = saved;
+    }
+    assertEquals(320f, scene.getWidth());
+    assertEquals(180f, scene.getHeight());
+    assertEquals(5f, scene.getCamera().getZ());
+    assertEquals(1, scene.getLights().getSize());
+    assertEquals(0f, scene.getBackgroundColor().getAlpha());
+    assertEquals(FlixelColor.WHITE.getRgba8888(), scene.getColor().getRgba8888());
+    assertNull(scene.getTexture());
+    assertEquals(0, scene.getTargetWidth());
+    scene.destroy();
+  }
+
+  @Test
+  void aSceneRegistersWithTheManagerUntilItIsDestroyed() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelScene3dManager manager = FlixelScene3dManager.peek();
+    assertNotNull(manager);
+    assertTrue(Flixel.managers.contains(manager));
+    assertTrue(manager.getScenes().contains(scene, true));
+    assertTrue(scene.isRegistered());
+    assertEquals(FlixelScene3dManager.ORDER, manager.getOrder());
+    assertTrue(manager.getOrder() < FlixelManager.ORDER_RENDER);
+    scene.destroy();
+    assertFalse(manager.getScenes().contains(scene, true));
+    assertFalse(scene.isRegistered());
+  }
+
+  @Test
+  void updatingMovesTheSceneItsCameraAndItsChildren() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelModel model = box().setVelocity(1f, 0f, 0f);
+    scene.add(model);
+    scene.getCamera().setVelocity(0f, 2f, 0f);
+    scene.update(0.5f);
+    assertEquals(0.5f, model.getX(), 1e-6f);
+    assertEquals(1f, scene.getCamera().getY(), 1e-6f);
+    model.setActive(false);
+    scene.update(0.5f);
+    assertEquals(0.5f, model.getX(), 1e-6f, "an inactive child is not updated");
+    scene.remove(model);
+    assertEquals(0, scene.getMembers().getMembers().getSize());
+    scene.destroy();
+  }
+
+  @Test
+  void onlyChildrenThatExistAndAreVisibleAreDrawn() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelModel a = box();
+    FlixelModel b = box();
+    FlixelModel c = box();
+    FlixelGroup3d<FlixelModel> group = new FlixelGroup3d<>(FlixelModel[]::new);
+    group.add(c);
+    group.add(box());
+    scene.add(a);
+    scene.add(b);
+    scene.add(group);
+    FlixelRenderer3d renderer = new FlixelRenderer3d();
+    renderer.countScene(scene);
+    assertEquals(4, renderer.getDrawCount());
+    assertNull(renderer.getScene(), "the scene is only current while it draws");
+    b.setVisible(false);
+    c.kill();
+    renderer.countScene(scene);
+    assertEquals(2, renderer.getDrawCount());
+    group.setVisible(false);
+    renderer.countScene(scene);
+    assertEquals(1, renderer.getDrawCount());
+    assertEquals(0, renderer.getFrameDraws(), "nothing reaches a GPU without one");
+    scene.destroy();
+    assertFalse(a.isExists(), "destroying the scene destroys its children");
+  }
+
+  @Test
+  void aSceneIsRenderedOnlyWhileItIsShownSomewhere() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelScene3dManager manager = FlixelScene3dManager.peek();
+    long now = manager.getFrame();
+    assertTrue(scene.shouldRender(now), "a new scene renders right away");
+    assertTrue(scene.shouldRender(now + FlixelScene3dManager.IDLE_FRAMES));
+    assertFalse(scene.shouldRender(now + FlixelScene3dManager.IDLE_FRAMES + 1), "nobody drew it for a while");
+    scene.setVisible(false);
+    assertFalse(scene.shouldRender(now));
+    scene.setVisible(true);
+    scene.setSize(0f, 32f);
+    assertFalse(scene.shouldRender(now), "a scene without a size has nothing to show");
+    scene.setSize(64f, 32f);
+    scene.kill();
+    assertFalse(scene.shouldRender(now));
+    scene.destroy();
+  }
+
+  @Test
+  void withoutAWebGpuRendererNothingIsRenderedOrDrawn() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    scene.add(box());
+    FlixelScene3dManager manager = FlixelScene3dManager.peek();
+    manager.render(FlixelNoopGraphicsManager.INSTANCE);
+    manager.draw(Flixel.graphics.getBatch());
+    assertNull(scene.getColorTarget());
+    assertNull(scene.getDepthTexture());
+    assertFalse(scene.prepareTargets(manager.getRenderer()), "the noop backend has no GPU render target");
+    scene.draw(Flixel.graphics.getBatch());
+    assertNull(scene.getTexture());
+    scene.destroy();
+  }
+
+  @Test
+  void lightsAndColorsBelongToTheScene() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelLight extra = scene.addLight(FlixelLight.directional(1f, 0f, 0f));
+    assertEquals(2, scene.getLights().getSize());
+    assertTrue(scene.removeLight(extra));
+    assertFalse(scene.removeLight(extra));
+    scene.setAmbientColor(FlixelColor.RED);
+    scene.setBackgroundColor(FlixelColor.BLUE);
+    scene.setColor(FlixelColor.GREEN);
+    assertEquals(FlixelColor.RED.getRgba8888(), scene.getAmbientColor().getRgba8888());
+    assertEquals(FlixelColor.BLUE.getRgba8888(), scene.getBackgroundColor().getRgba8888());
+    assertEquals(FlixelColor.GREEN.getRgba8888(), scene.getColor().getRgba8888());
+    FlixelCamera3d camera = new FlixelCamera3d();
+    scene.setCamera(camera);
+    assertSame(camera, scene.getCamera());
+    scene.setAntialiasing(true);
+    assertTrue(scene.isAntialiasing());
+    scene.destroy();
+  }
+}

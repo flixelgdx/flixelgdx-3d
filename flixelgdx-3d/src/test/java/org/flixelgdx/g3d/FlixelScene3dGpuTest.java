@@ -1,0 +1,388 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2026 stringdotjar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package org.flixelgdx.g3d;
+
+import org.flixelgdx.Flixel;
+import org.flixelgdx.backend.gpu.FlixelGpuBatch;
+import org.flixelgdx.backend.gpu.FlixelGpuBootstrap;
+import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
+import org.flixelgdx.graphics.FlixelGraphicsManager;
+import org.flixelgdx.graphics.FlixelImage;
+import org.flixelgdx.graphics.FlixelTexture;
+import org.flixelgdx.logging.FlixelDefaultLogger;
+import org.flixelgdx.logging.FlixelLogMode;
+import org.flixelgdx.logging.FlixelLogger;
+import org.flixelgdx.math.FlixelMatrix;
+import org.flixelgdx.util.FlixelColor;
+import org.jetbrains.annotations.NotNull;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import io.github.stringdotjar.jwebgpu.GpuBackendType;
+import io.github.stringdotjar.jwebgpu.GpuCallbackMode;
+import io.github.stringdotjar.jwebgpu.GpuErrorFilter;
+import io.github.stringdotjar.jwebgpu.GpuErrorType;
+import io.github.stringdotjar.jwebgpu.GpuInstance;
+import io.github.stringdotjar.jwebgpu.GpuTexture;
+import io.github.stringdotjar.jwebgpu.JWebGpu;
+import io.github.stringdotjar.jwebgpu.ffm.JWebGpuFfm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * Renders scenes on Dawn's null backend, a fake GPU that validates every command like a real one but draws nothing.
+ * The tests are skipped on a machine jwebgpu has no Dawn library for.
+ */
+class FlixelScene3dGpuTest {
+
+  private static GpuInstance instance;
+  private static FlixelGpuGraphics gpu;
+  private static FlixelGraphicsManager savedGraphics;
+
+  private FlixelLogger savedLog;
+  private FlixelScene3d scene;
+
+  @BeforeAll
+  static void setUp() {
+    try {
+      JWebGpuFfm.install();
+      instance = JWebGpu.createInstance();
+    } catch (Throwable t) {
+      assumeTrue(false, "WebGPU natives are not available: " + t);
+    }
+    FlixelGpuBootstrap boot = new FlixelGpuBootstrap(instance, null);
+    boot.setBackendType(GpuBackendType.NULL);
+    boot.start();
+    long deadline = System.nanoTime() + 15_000_000_000L;
+    while (!boot.isDone() && System.nanoTime() < deadline) {
+      instance.processEvents();
+    }
+    assumeTrue(boot.getDevice() != null, "No null-backend device: " + boot.getError());
+    gpu = new FlixelGpuGraphics();
+    gpu.setEventPump(instance::processEvents);
+    gpu.initialize(boot.getAdapter(), boot.getDevice(), null, 320, 240, false, null);
+    savedGraphics = Flixel.graphics;
+    Flixel.graphics = gpu;
+  }
+
+  @AfterAll
+  static void tearDown() {
+    FlixelScene3dManager manager = FlixelScene3dManager.peek();
+    if (manager != null) {
+      manager.getRenderer().dispose();
+    }
+    if (savedGraphics != null) {
+      Flixel.graphics = savedGraphics;
+    }
+    if (gpu != null) {
+      gpu.dispose();
+    }
+    if (instance != null) {
+      instance.release();
+    }
+  }
+
+  @BeforeEach
+  void createScene() {
+    savedLog = Flixel.log;
+    FlixelDefaultLogger logger = new FlixelDefaultLogger(FlixelLogMode.SIMPLE);
+    logger.setConsoleSink(null);
+    Flixel.log = logger;
+    gpu.setRenderScale(1f);
+    scene = new FlixelScene3d(0f, 0f, 160f, 120f);
+    scene.getCamera().setPosition(0f, 2f, 5f).lookAt(0f, 0f, 0f);
+  }
+
+  @AfterEach
+  void destroyScene() {
+    scene.destroy();
+    Flixel.log = savedLog;
+  }
+
+  private static FlixelScene3dManager manager() {
+    return FlixelScene3dManager.get();
+  }
+
+  private static FlixelRenderer3d renderer() {
+    return manager().getRenderer();
+  }
+
+  private static void renderFrame() {
+    gpu.beginFrame();
+    manager().render(gpu);
+    assertFalse(gpu.isExternalPassActive(), "the external pass was given back");
+    gpu.endFrame();
+  }
+
+  private static String popValidationError() {
+    String[] error = new String[1];
+    boolean[] done = new boolean[1];
+    gpu.getDevice().popErrorScope(GpuCallbackMode.ALLOW_PROCESS_EVENTS, (status, type, message) -> {
+      if (type != null && type != GpuErrorType.NO_ERROR) {
+        error[0] = type + ": " + message;
+      }
+      done[0] = true;
+    });
+    long deadline = System.nanoTime() + 5_000_000_000L;
+    while (!done[0] && System.nanoTime() < deadline) {
+      instance.processEvents();
+    }
+    assertTrue(done[0], "the error scope never reported back");
+    return error[0];
+  }
+
+  private static void assertFrameIsValid() {
+    gpu.getDevice().pushErrorScope(GpuErrorFilter.VALIDATION);
+    renderFrame();
+    assertNull(popValidationError());
+  }
+
+  @Test
+  void aSceneWithABoxRecordsAPassWithoutValidationErrors() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial material = FlixelMaterial.lit(FlixelColor.ORANGE);
+    scene.add(new FlixelModel(mesh, material));
+    assertFrameIsValid();
+    assertEquals(1, renderer().getFrameDraws());
+    assertTrue(mesh.isUploaded());
+    assertEquals(160, scene.getTargetWidth());
+    assertEquals(120, scene.getTargetHeight());
+    assertNotNull(scene.getTexture());
+    assertNotNull(scene.getDepthTexture());
+    mesh.destroy();
+    material.destroy();
+  }
+
+  @Test
+  void everyBuiltInShapeMaterialAndTextureDrawsWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(4, 4);
+    image.fill(0xFF8040FF);
+    FlixelTexture texture = gpu.createTexture(image);
+    texture.setSmooth(true);
+    FlixelShader3d tint = new FlixelShader3d(TestShaders.TINT, "tint");
+    FlixelShader3d wave = new FlixelShader3d(TestShaders.WAVE, "wave");
+    FlixelMesh[] meshes = { FlixelMesh.box(1f), FlixelMesh.plane(4f, 4f, 3, 3), FlixelMesh.sphere(0.5f, 8, 4) };
+    FlixelMaterial[] materials = {
+        FlixelMaterial.unlit(FlixelColor.RED),
+        FlixelMaterial.lit(FlixelColor.WHITE).setTexture(texture),
+        FlixelMaterial.lit(FlixelColor.GREEN).setDoubleSided(true),
+        new FlixelMaterial(tint).setUniform("amount", 0.5f).setUniform("tint", FlixelColor.BLUE),
+        new FlixelMaterial(wave),
+    };
+    for (FlixelMesh mesh : meshes) {
+      for (FlixelMaterial material : materials) {
+        scene.add(new FlixelModel(mesh, material));
+      }
+    }
+    scene.addLight(FlixelLight.directional(1f, 0f, 0f).setColor(FlixelColor.RED));
+    scene.addLight(FlixelLight.directional(0f, 1f, 0f).setEnabled(false));
+    scene.setBackgroundColor(FlixelColor.NAVY);
+    assertFrameIsValid();
+    assertEquals(meshes.length * materials.length, renderer().getFrameDraws());
+    assertTrue(tint.isValid());
+    assertTrue(wave.isValid());
+
+    materials[3].setUniform("amount", 1f);
+    materials[0].setColor(FlixelColor.YELLOW);
+    texture.setSmooth(false);
+    assertFrameIsValid();
+    assertEquals(meshes.length * materials.length, renderer().getFrameDraws());
+
+    for (FlixelMaterial material : materials) {
+      material.destroy();
+    }
+    for (FlixelMesh mesh : meshes) {
+      mesh.destroy();
+    }
+    tint.destroy();
+    wave.destroy();
+    texture.destroy();
+  }
+
+  @Test
+  void pipelinesAreBuiltOnceAndReusedEveryFrame() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);
+    FlixelMaterial unlit = FlixelMaterial.unlit(FlixelColor.WHITE);
+    for (int i = 0; i < 10; i++) {
+      scene.add(new FlixelModel(mesh, i % 2 == 0 ? lit : unlit, i, 0f, 0f));
+    }
+    renderFrame();
+    int pipelines = renderer().getPipelineCount();
+    assertTrue(pipelines >= 2);
+    renderFrame();
+    renderFrame();
+    assertEquals(pipelines, renderer().getPipelineCount(), "no pipeline was built again");
+    lit.setDoubleSided(true);
+    renderFrame();
+    assertEquals(pipelines + 1, renderer().getPipelineCount(), "culling is part of the pipeline key");
+    mesh.destroy();
+    lit.destroy();
+    unlit.destroy();
+  }
+
+  @Test
+  void resizingTheSceneOrTheRenderScaleRecreatesTheTargets() {
+    scene.add(new FlixelModel(FlixelMesh.box(1f), new FlixelMaterial()));
+    renderFrame();
+    GpuTexture depth = scene.getDepthTexture();
+    FlixelTexture color = scene.getTexture();
+    renderFrame();
+    assertSame(depth, scene.getDepthTexture(), "an unchanged size keeps the targets");
+    assertSame(color, scene.getTexture());
+
+    scene.setSize(200f, 100f);
+    assertFrameIsValid();
+    assertNotSame(depth, scene.getDepthTexture(), "the depth target follows the new size");
+    assertNotSame(color, scene.getTexture());
+    assertEquals(200, scene.getTargetWidth());
+    assertEquals(100, scene.getTargetHeight());
+    assertEquals(2f, scene.getCamera().getAspect(), 1e-6f);
+
+    gpu.setRenderScale(0.5f);
+    assertFrameIsValid();
+    assertEquals(100, scene.getTargetWidth());
+    assertEquals(50, scene.getTargetHeight());
+  }
+
+  @Test
+  void theExternalPassIsGivenBackEvenWhenAChildThrows() {
+    scene.add(new FlixelBasic3d() {
+      @Override
+      public void draw3d(@NotNull FlixelRenderer3d renderer) {
+        throw new IllegalStateException("boom");
+      }
+    });
+    gpu.beginFrame();
+    assertThrows(IllegalStateException.class, () -> manager().render(gpu));
+    assertFalse(gpu.isExternalPassActive());
+    gpu.endFrame();
+    scene.getMembers().clear();
+    assertFrameIsValid();
+  }
+
+  @Test
+  void theFinishedImageIsDrawnThroughTheBatch() {
+    scene.add(new FlixelModel(FlixelMesh.sphere(1f), FlixelMaterial.lit(FlixelColor.WHITE)));
+    scene.setAntialiasing(true);
+    scene.getColor().setAlpha(0.5f);
+    gpu.getDevice().pushErrorScope(GpuErrorFilter.VALIDATION);
+    gpu.beginFrame();
+    manager().render(gpu);
+    FlixelGpuBatch batch = (FlixelGpuBatch) gpu.getBatch();
+    batch.setProjection(new FlixelMatrix().setToOrtho2DYDown(0, 0, 320, 240, true));
+    batch.begin();
+    scene.draw(batch);
+    batch.end();
+    gpu.endFrame();
+    assertNull(popValidationError());
+    assertTrue(gpu.getStats().draws >= 1, "the scene's quad reached the 2D renderer");
+    assertTrue(scene.getTexture().isSmooth());
+  }
+
+  @Test
+  void aFrameWithTooManyObjectsGrowsTheUniformRingForTheNextFrame() {
+    FlixelMesh mesh = FlixelMesh.box(0.1f);
+    FlixelMaterial material = new FlixelMaterial();
+    int count = 1500;
+    for (int i = 0; i < count; i++) {
+      scene.add(new FlixelModel(mesh, material, i * 0.01f, 0f, 0f));
+    }
+    long before = renderer().getRingBytes();
+    renderFrame();
+    assertTrue(renderer().getFrameDraws() < count, "the first frame ran out of room");
+    assertFrameIsValid();
+    assertTrue(renderer().getRingBytes() > before);
+    assertEquals(count, renderer().getFrameDraws(), "the grown ring fits every object");
+    mesh.destroy();
+    material.destroy();
+  }
+
+  @Test
+  void aShaderTheGpuRejectsStopsDrawing() {
+    FlixelShader3d broken = new FlixelShader3d(TestShaders.BROKEN, "broken");
+    assertTrue(broken.isValid(), "the text itself follows the contract");
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial material = new FlixelMaterial(broken);
+    scene.add(new FlixelModel(mesh, material));
+    gpu.getDevice().pushErrorScope(GpuErrorFilter.VALIDATION);
+    renderFrame();
+    popValidationError();
+    long deadline = System.nanoTime() + 5_000_000_000L;
+    while (broken.isValid() && System.nanoTime() < deadline) {
+      instance.processEvents();
+    }
+    assertFalse(broken.isValid());
+    assertFrameIsValid();
+    assertEquals(0, renderer().getFrameDraws());
+    material.destroy();
+    mesh.destroy();
+  }
+
+  @Test
+  void aHiddenOrIdleSceneIsNotRenderedUntilACameraDrawsItAgain() {
+    scene.add(new FlixelModel(FlixelMesh.box(1f), new FlixelMaterial()));
+    scene.setVisible(false);
+    FlixelGpuBatch batch = (FlixelGpuBatch) gpu.getBatch();
+    for (int i = 0; i <= FlixelScene3dManager.IDLE_FRAMES; i++) {
+      gpu.beginFrame();
+      manager().draw(batch);
+      gpu.endFrame();
+    }
+    assertNull(scene.getTexture(), "a hidden scene is not rendered");
+    scene.setVisible(true);
+    gpu.beginFrame();
+    manager().draw(batch);
+    gpu.endFrame();
+    assertNull(scene.getTexture(), "no camera drew the scene for a while, so it is idle");
+
+    scene.draw(batch);
+    gpu.beginFrame();
+    manager().draw(batch);
+    gpu.endFrame();
+    assertNotNull(scene.getTexture(), "being drawn again wakes the scene up");
+  }
+
+  @Test
+  void aDeviceChangeRebuildsTheRendererObjects() {
+    scene.add(new FlixelModel(FlixelMesh.box(1f), new FlixelMaterial()));
+    renderFrame();
+    int generation = renderer().getGeneration();
+    renderer().dispose();
+    assertFrameIsValid();
+    assertEquals(generation + 1, renderer().getGeneration());
+    assertEquals(1, renderer().getFrameDraws());
+  }
+}

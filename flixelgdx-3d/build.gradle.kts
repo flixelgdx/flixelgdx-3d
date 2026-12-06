@@ -11,6 +11,16 @@ dependencies {
   testRuntimeOnly(libs.junit.platform.launcher)
   testImplementation(platform(libs.junit.bom))
   testImplementation(libs.junit.jupiter)
+
+  // The GPU tests render on Dawn's null backend, a fake GPU that validates every command but draws nothing, so
+  // they need no graphics card or display. The natives of the machine running the tests are picked at run time.
+  testImplementation(libs.jwebgpu.ffm)
+  testRuntimeOnly(libs.jwebgpu.natives.linux.x64)
+  testRuntimeOnly(libs.jwebgpu.natives.linux.aarch64)
+  testRuntimeOnly(libs.jwebgpu.natives.windows.x64)
+  testRuntimeOnly(libs.jwebgpu.natives.windows.aarch64)
+  testRuntimeOnly(libs.jwebgpu.natives.macos.x64)
+  testRuntimeOnly(libs.jwebgpu.natives.macos.aarch64)
 }
 
 jacoco {
@@ -68,6 +78,9 @@ tasks.named<Javadoc>("javadoc") {
 
 tasks.named<Test>("test") {
   useJUnitPlatform()
+
+  // jwebgpu-ffm calls Dawn through Java's foreign function API.
+  jvmArgs("--enable-native-access=ALL-UNNAMED")
 
   finalizedBy(requireTests, tasks.named("jacocoTestReport"), coverageVerification)
 }
