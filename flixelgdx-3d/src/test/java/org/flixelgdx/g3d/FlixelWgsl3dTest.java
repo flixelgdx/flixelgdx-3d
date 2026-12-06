@@ -142,7 +142,7 @@ class FlixelWgsl3dTest {
     assertEquals(128, object.getOffset(object.find("uvU")));
     assertEquals(144, object.getOffset(object.find("uvV")));
     assertEquals(FlixelRenderer3d.EXTRA_FLOATS, 4 + 3 + 3);
-    assertTrue(FlixelWgsl3d.PREAMBLE.contains("out.uv = flixel3d_uv(in.uv);"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("normal, flixel3d_uv(in.uv));"));
   }
 
   @Test
@@ -241,5 +241,29 @@ class FlixelWgsl3dTest {
     assertTrue(outline.contains("flixelObject.outline.y"));
     assertTrue(outline.contains("flixelFrame.resolution"));
     assertTrue(outline.contains("flixel3d_apply_fog("));
+  }
+
+  @Test
+  void theRetroBitsFollowTheTargetSizeAndEveryBuiltInShaderUsesTheHelpers() {
+    FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
+    assertEquals(FlixelWgsl3d.RETRO_FLAGS_OFFSET, frame.getOffset(frame.find("retroFlags")));
+    assertEquals(FlixelWgsl3d.RESOLUTION_OFFSET + 8, FlixelWgsl3d.RETRO_FLAGS_OFFSET);
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_RETRO_SNAP: u32 = " + FlixelWgsl3d.RETRO_SNAP + "u;"));
+    assertTrue(
+        FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_RETRO_AFFINE: u32 = " + FlixelWgsl3d.RETRO_AFFINE + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(3) affineUv: vec3f,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_snap(clip: vec4f) -> vec4f"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_texture_uv(in: Flixel3dVertexOutput) -> vec2f"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("floor((clip.xy / clip.w * 0.5 + 0.5) * size + 0.5)"),
+        "the shader snaps like FlixelStyle.snap(...)");
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains(
+        "return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));"));
+    FlixelShader3d[] builtIn = { FlixelShader3d.unlit(), FlixelShader3d.lit(), FlixelShader3d.toon(),
+        FlixelShader3d.outline() };
+    for (FlixelShader3d shader : builtIn) {
+      assertTrue(shader.getSource().contains("flixel3d_texture_uv(in)"), shader.getLabel());
+      assertFalse(shader.getSource().contains("flixel3d_base_color(in.uv)"), shader.getLabel());
+    }
+    assertTrue(FlixelShader3d.outline().getSource().contains("flixel3d_vertex_output(clip,"));
   }
 }

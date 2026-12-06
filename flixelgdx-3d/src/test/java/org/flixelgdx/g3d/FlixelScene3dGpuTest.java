@@ -643,6 +643,34 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void snappingAndAffineMappingDrawBuiltInSpriteAndCustomShadersWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(4, 4);
+    image.fill(0xFFFFFFFF);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelMesh box = FlixelMesh.box(1f);
+    FlixelShader3d retro = new FlixelShader3d(TestShaders.RETRO, "retro");
+    FlixelShader3d wave = new FlixelShader3d(TestShaders.WAVE, "wave");
+    scene.add(new FlixelModel(box, FlixelMaterial.lit(FlixelColor.WHITE).setTexture(texture), -1f, 0f, 0f));
+    scene.add(new FlixelModel(box, FlixelMaterial.toon(FlixelColor.WHITE).setOutline(FlixelColor.BLACK, 0.05f)));
+    scene.add(new FlixelModel(box, new FlixelMaterial(retro).setTexture(texture), 1f, 0f, 0f));
+    scene.add(new FlixelModel(box, new FlixelMaterial(wave), 0f, 1f, 0f));
+    FlixelGraphic sheet = new FlixelGraphic(Flixel.assets, "test://retro-sheet", gpu.createTexture(image));
+    scene.add(new FlixelSprite3d(0f, -1f, 0f).loadGraphic(sheet.retain(), 2, 2));
+    scene.setResolution(80, 60).setVertexSnapping(true).setAffineMapping(true);
+    assertFrameIsValid();
+    assertTrue(retro.isValid());
+    assertTrue(wave.isValid(), "a vs_main that leaves affineUv at zero still compiles");
+    scene.setVertexSnapping(false);
+    assertFrameIsValid();
+    scene.setAffineMapping(false).setVertexSnapping(true);
+    assertFrameIsValid();
+    retro.destroy();
+    wave.destroy();
+    texture.destroy();
+    box.destroy();
+  }
+
+  @Test
   void changingAMaterialsAlphaModeChangesItsPipeline() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);

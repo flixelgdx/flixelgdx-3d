@@ -67,7 +67,7 @@ public final class FlixelShader3d {
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        return flixel3d_apply_fog(flixel3d_base_color(in.uv), in.worldPosition);
+        return flixel3d_apply_fog(flixel3d_base_color(flixel3d_texture_uv(in)), in.worldPosition);
       }
       """;
 
@@ -78,7 +78,7 @@ public final class FlixelShader3d {
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        let base = flixel3d_base_color(in.uv);
+        let base = flixel3d_base_color(flixel3d_texture_uv(in));
         let light = flixel3d_light(in.normal, in.worldPosition);
         let lit = vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * light), base.a);
         return flixel3d_apply_fog(lit, in.worldPosition);
@@ -92,7 +92,7 @@ public final class FlixelShader3d {
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        let base = flixel3d_base_color(in.uv);
+        let base = flixel3d_base_color(flixel3d_texture_uv(in));
         let light = flixel3d_toon_light(in.normal, in.worldPosition, flixelMaterial.bands);
         let rim = flixel3d_rim(in.normal, in.worldPosition, flixelMaterial.rimWidth);
         let glow = flixel3d_to_linear(flixelMaterial.rimColor.rgb) * flixelMaterial.rimColor.a * rim;
@@ -109,7 +109,6 @@ public final class FlixelShader3d {
 
       @vertex
       fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
-        var out: Flixel3dVertexOutput;
         let normal = normalize(flixelObject.normal * in.normal);
         let world = flixelObject.model * vec4f(in.position, 1.0) + vec4f(normal * flixelObject.outline.x, 0.0);
         var clip = flixelFrame.viewProjection * world;
@@ -125,17 +124,13 @@ public final class FlixelShader3d {
             clip = vec4f(clip.xy + shift * clip.w, clip.zw);
           }
         }
-        out.position = clip;
-        out.worldPosition = world.xyz;
-        out.normal = normal;
-        out.uv = flixel3d_uv(in.uv);
-        return out;
+        return flixel3d_vertex_output(clip, world.xyz, normal, flixel3d_uv(in.uv));
       }
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
         // The tint is the outline color, so this alpha is the texture's, the base color's and the outline's together.
-        let alpha = flixel3d_base_color(in.uv).a;
+        let alpha = flixel3d_base_color(flixel3d_texture_uv(in)).a;
         return flixel3d_apply_fog(vec4f(flixelObject.tint.rgb, alpha), in.worldPosition);
       }
       """;

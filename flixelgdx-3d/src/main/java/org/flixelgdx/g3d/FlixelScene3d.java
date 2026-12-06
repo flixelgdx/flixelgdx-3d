@@ -173,6 +173,8 @@ public class FlixelScene3d extends FlixelObject {
   private float fogDensity;
 
   private boolean antialiasing;
+  private boolean vertexSnapping;
+  private boolean affineMapping;
   private boolean registered;
   private boolean frustumCulling = true;
 
@@ -622,6 +624,22 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
+   * Returns the retro effect bits the shaders read from the frame uniform.
+   *
+   * @return {@link FlixelWgsl3d#RETRO_SNAP} and {@link FlixelWgsl3d#RETRO_AFFINE}, for the effects that are on.
+   */
+  int getRetroFlags() {
+    int flags = 0;
+    if (vertexSnapping) {
+      flags |= FlixelWgsl3d.RETRO_SNAP;
+    }
+    if (affineMapping) {
+      flags |= FlixelWgsl3d.RETRO_AFFINE;
+    }
+    return flags;
+  }
+
+  /**
    * Fills the distance with fog that starts at one distance from the camera and hides everything past another.
    *
    * <p>Between the two distances, surfaces fade evenly into {@link #getFogColor()}. Fog hides the edge of the world,
@@ -877,6 +895,47 @@ public class FlixelScene3d extends FlixelObject {
    */
   public int getCulledCount() {
     return culledCount;
+  }
+
+  /**
+   * Chooses whether vertices are snapped to the pixel grid of the color target, like on early 3D consoles.
+   *
+   * <p>Those consoles placed every corner of a triangle on a whole pixel, so models wobble and edges jitter as things
+   * move. The effect is strongest with a low resolution ({@link #setResolution(int, int)}), whose big pixels are the
+   * grid; at full resolution it is barely visible. The built-in shaders and sprites follow it, and so do custom
+   * shaders whose {@code vs_main} ends with {@code flixel3d_vertex_output(...)} or calls {@code flixel3d_snap(clip)}
+   * (see {@link FlixelWgsl3d}).
+   *
+   * @param vertexSnapping {@code true} to snap vertices.
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d setVertexSnapping(boolean vertexSnapping) {
+    this.vertexSnapping = vertexSnapping;
+    return this;
+  }
+
+  /**
+   * Chooses whether textures are mapped without perspective correction (affine mapping), like on early 3D consoles.
+   *
+   * <p>Those consoles spread a texture evenly across a triangle on screen instead of following its depth, so textures
+   * on large polygons near the camera bend and swim as the camera moves. Split big surfaces into smaller triangles to
+   * tame it, as games of that time did. The built-in shaders and sprites follow it, and so do custom shaders that
+   * sample at {@code flixel3d_texture_uv(in)} (see {@link FlixelWgsl3d}).
+   *
+   * @param affineMapping {@code true} to map textures without perspective correction.
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d setAffineMapping(boolean affineMapping) {
+    this.affineMapping = affineMapping;
+    return this;
+  }
+
+  public boolean isVertexSnapping() {
+    return vertexSnapping;
+  }
+
+  public boolean isAffineMapping() {
+    return affineMapping;
   }
 
   public boolean isAntialiasing() {

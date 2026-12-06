@@ -253,4 +253,23 @@ class FlixelScene3dTest {
     assertSame(FlixelScene3d.FogMode.NONE, scene.getFogMode());
     scene.destroy();
   }
+
+  @Test
+  void snappingAndAffineMappingAreOffUntilTurnedOnAndSetTheirBits() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    assertFalse(scene.isVertexSnapping());
+    assertFalse(scene.isAffineMapping());
+    assertEquals(0, scene.getRetroFlags());
+    assertSame(scene, scene.setVertexSnapping(true));
+    assertTrue(scene.isVertexSnapping());
+    assertEquals(FlixelWgsl3d.RETRO_SNAP, scene.getRetroFlags());
+    assertSame(scene, scene.setAffineMapping(true));
+    assertTrue(scene.isAffineMapping());
+    assertEquals(FlixelWgsl3d.RETRO_SNAP | FlixelWgsl3d.RETRO_AFFINE, scene.getRetroFlags());
+    scene.setVertexSnapping(false);
+    assertEquals(FlixelWgsl3d.RETRO_AFFINE, scene.getRetroFlags());
+    scene.setAffineMapping(false);
+    assertEquals(0, scene.getRetroFlags());
+    scene.destroy();
+  }
 }

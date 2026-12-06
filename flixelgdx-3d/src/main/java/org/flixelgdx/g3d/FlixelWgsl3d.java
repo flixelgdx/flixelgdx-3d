@@ -51,6 +51,8 @@ import java.util.Arrays;
  *       {@code flixel3d_toon_light(normal, worldPosition, bands)}, {@code flixel3d_toon_band(amount, bands)},
  *       {@code flixel3d_rim(normal, worldPosition, width)}, {@code flixel3d_to_linear(color)},
  *       {@code flixel3d_to_srgb(color)} and {@code flixel3d_apply_fog(color, worldPosition)}.</li>
+ *   <li>The retro helpers {@code flixel3d_vertex_output(clip, worldPosition, normal, uv)},
+ *       {@code flixel3d_snap(clip)} and {@code flixel3d_texture_uv(in)} (see below).</li>
  * </ul>
  *
  * <p>Your file supplies the rest. It must contain a fragment entry point named {@value #FRAGMENT_ENTRY}. It may
@@ -83,6 +85,19 @@ import java.util.Arrays;
  * custom shader gets the same fog by ending its {@code fs_main} with
  * {@code return flixel3d_apply_fog(color, in.worldPosition);}, and can read how thick it is with
  * {@code flixel3d_fog_amount(worldPosition)}. Without fog, both leave the color as it is.
+ *
+ * <h2>Retro effects</h2>
+ *
+ * <p>The scene's early 3D console effects ({@link FlixelScene3d#setVertexSnapping(boolean)} and
+ * {@link FlixelScene3d#setAffineMapping(boolean)}) are bits of the frame uniform, and the preamble's helpers follow
+ * them, so a custom shader opts in by calling them and the scene still turns each effect on and off:
+ *
+ * <ul>
+ *   <li>A custom {@code vs_main} ends with
+ *       {@code return flixel3d_vertex_output(clip, world.xyz, normal, flixel3d_uv(in.uv));}, which snaps the clip
+ *       position with {@code flixel3d_snap(clip)} and fills {@code affineUv}.</li>
+ *   <li>{@code fs_main} samples its texture at {@code flixel3d_texture_uv(in)} instead of {@code in.uv}.</li>
+ * </ul>
  *
  * <p>Think of the preamble as a film set and the shader file as the scene being shot: the set (camera, lights,
  * props) is always built the same way, and each file only describes what happens on it.
@@ -167,6 +182,12 @@ public final class FlixelWgsl3d {
           const FLIXEL3D_FOG_LINEAR: u32 = 1u;
           const FLIXEL3D_FOG_EXPONENTIAL: u32 = 2u;
 
+          // The bits of Flixel3dFrame.retroFlags, the early 3D console effects a scene turns on: vertices snapped to the pixel
+          // grid (FlixelScene3d.setVertexSnapping(...)) and textures mapped without perspective correction
+          // (FlixelScene3d.setAffineMapping(...)).
+          const FLIXEL3D_RETRO_SNAP: u32 = 1u;
+          const FLIXEL3D_RETRO_AFFINE: u32 = 2u;
+
           // One light of the scene.
           struct Flixel3dLight {
             // The direction the light travels in world space, normalized (directional lights).
@@ -213,6 +234,8 @@ public final class FlixelWgsl3d {
             fogDensity: f32,
             // The size of the scene's color target in pixels, such as vec2f(320.0, 240.0) for a fixed low resolution.
             resolution: vec2f,
+            // The retro effects the scene turns on, as FLIXEL3D_RETRO_ bits.
+            retroFlags: u32,
           }
 
           // Everything that belongs to the object being drawn.
@@ -265,17 +288,53 @@ public final class FlixelWgsl3d {
             @location(0) worldPosition: vec3f,
             @location(1) normal: vec3f,
             @location(2) uv: vec2f,
+            // The texture coordinate times the clip w, and the clip w, for texture mapping without perspective correction. See
+            // flixel3d_texture_uv(...). Filled by flixel3d_vertex_output(...); left at zero, the usual uv is used.
+            @location(3) affineUv: vec3f,
           }
 
           @vertex
           fn flixel3d_vs(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
-            var out: Flixel3dVertexOutput;
             let world = flixelObject.model * vec4f(in.position, 1.0);
-            out.position = flixelFrame.viewProjection * world;
-            out.worldPosition = world.xyz;
-            out.normal = flixelObject.normal * in.normal;
-            out.uv = flixel3d_uv(in.uv);
+            let normal = flixelObject.normal * in.normal;
+            return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+          }
+
+          // Builds what a vertex hands to the fragment stage, with the scene's retro effects applied: the clip position is
+          // snapped to the pixel grid by flixel3d_snap(...), and affineUv is filled for flixel3d_texture_uv(...). A custom
+          // vs_main should end with it too: return flixel3d_vertex_output(clip, world.xyz, normal, flixel3d_uv(in.uv));
+          fn flixel3d_vertex_output(clip: vec4f, worldPosition: vec3f, normal: vec3f, uv: vec2f) -> Flixel3dVertexOutput {
+            var out: Flixel3dVertexOutput;
+            out.position = flixel3d_snap(clip);
+            out.worldPosition = worldPosition;
+            out.normal = normal;
+            out.uv = uv;
+            out.affineUv = vec3f(uv * out.position.w, out.position.w);
             return out;
+          }
+
+          // Snaps a clip position to the pixel grid of the scene's color target when the scene turns vertex snapping on, and
+          // returns it unchanged otherwise. Early 3D consoles placed vertices on whole pixels, so models wobble and jitter as
+          // they move. Points behind the camera are left alone.
+          fn flixel3d_snap(clip: vec4f) -> vec4f {
+            if ((flixelFrame.retroFlags & FLIXEL3D_RETRO_SNAP) == 0u || clip.w <= 0.0) {
+              return clip;
+            }
+            let size = max(flixelFrame.resolution, vec2f(1.0));
+            let pixel = floor((clip.xy / clip.w * 0.5 + 0.5) * size + 0.5);
+            return vec4f((pixel / size * 2.0 - 1.0) * clip.w, clip.zw);
+          }
+
+          // Returns the texture coordinate to sample at a pixel: in.uv, or, when the scene turns affine mapping on, the
+          // coordinate spread evenly across the screen without perspective correction, which makes textures swim and bend on
+          // large polygons like on early 3D consoles. The affine coordinate is rebuilt from uv * w and w, both interpolated with
+          // the usual perspective correction, which their division cancels out. This works on every device, even those that
+          // cannot interpolate without perspective correction.
+          fn flixel3d_texture_uv(in: Flixel3dVertexOutput) -> vec2f {
+            if ((flixelFrame.retroFlags & FLIXEL3D_RETRO_AFFINE) != 0u && in.affineUv.z > 0.0) {
+              return in.affineUv.xy / in.affineUv.z;
+            }
+            return in.uv;
           }
 
           // Moves a mesh texture coordinate to the part of the texture this draw shows, such as the current frame of a
@@ -419,6 +478,18 @@ public final class FlixelWgsl3d {
 
   /** The byte offset of the size of the scene's color target inside the frame uniform. */
   public static final int RESOLUTION_OFFSET = 768;
+
+  /** The byte offset of the retro effect bits ({@code retroFlags}) inside the frame uniform. */
+  public static final int RETRO_FLAGS_OFFSET = 776;
+
+  /** The {@code retroFlags} bit that snaps vertices to the pixel grid, {@code FLIXEL3D_RETRO_SNAP} in the preamble. */
+  public static final int RETRO_SNAP = 1;
+
+  /**
+   * The {@code retroFlags} bit that maps textures without perspective correction, {@code FLIXEL3D_RETRO_AFFINE} in
+   * the preamble.
+   */
+  public static final int RETRO_AFFINE = 2;
 
   /** The byte offset of the outline size inside the object uniform. */
   public static final int OUTLINE_OFFSET = 160;

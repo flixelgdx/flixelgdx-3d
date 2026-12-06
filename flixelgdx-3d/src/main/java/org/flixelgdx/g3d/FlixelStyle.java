@@ -53,4 +53,20 @@ final class FlixelStyle {
     float band = Math.min((float) Math.floor(clamped * count), count - 1f);
     return band / (count - 1f);
   }
+
+  /**
+   * Snaps one coordinate of a point on screen to the pixel grid of a color target, like {@code flixel3d_snap(clip)}.
+   *
+   * <p>The coordinate is in normalized device coordinates, from -1 at one edge of the target to 1 at the other. It is
+   * turned into pixels, rounded to the nearest whole pixel (halves round up), and turned back.
+   *
+   * @param ndc The coordinate, usually the clip coordinate divided by the clip w.
+   * @param size The width (for x) or height (for y) of the target, in pixels. Sizes below 1 count as 1.
+   * @return The snapped coordinate.
+   */
+  static float snap(float ndc, float size) {
+    float pixels = Math.max(size, 1f);
+    float pixel = (float) Math.floor((ndc * 0.5f + 0.5f) * pixels + 0.5f);
+    return pixel / pixels * 2f - 1f;
+  }
 }

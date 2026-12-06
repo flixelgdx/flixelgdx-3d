@@ -84,6 +84,21 @@ final class TestShaders {
       }
       """;
 
+  static final String RETRO = """
+      @vertex
+      fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+        let world = flixelObject.model * vec4f(in.position * 1.1, 1.0);
+        let clip = flixel3d_snap(flixelFrame.viewProjection * world);
+        return flixel3d_vertex_output(clip, world.xyz, flixelObject.normal * in.normal, flixel3d_uv(in.uv));
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        let base = flixel3d_base_color(flixel3d_texture_uv(in));
+        return flixel3d_apply_fog(base, in.worldPosition);
+      }
+      """;
+
   static final String BROKEN = """
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
