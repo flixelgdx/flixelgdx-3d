@@ -56,3 +56,6 @@ Thumbs.db
 
 ## Local settings (machine-specific paths, such as flixelgdx.dir):
 local.properties
+
+## Sample models for the optional tests (downloaded locally, never committed):
+test-models/

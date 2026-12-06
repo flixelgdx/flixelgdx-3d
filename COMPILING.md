@@ -155,6 +155,17 @@ fails when they cover less than **70% of the lines** or **60% of the branches**.
 the coverage check, since it only runs part of the suite. The report is written to
 `flixelgdx-3d/build/reports/jacoco/test/html/index.html`.
 
+### Optional tests with glTF sample models
+
+`FlixelGltfSampleModelsTest` loads real models from a `test-models/` folder at the root of this repository: Box,
+BoxTextured, Duck, CesiumMan, and every `.gltf` and `.glb` file it finds there (the set used so far is Box,
+BoxTextured, Duck, OrientationTest, TextureCoordinateTest, AlphaBlendModeTest, MetalRoughSpheres, DamagedHelmet,
+CesiumMan, Fox, AnimatedMorphCube and Sponza). The models come from the KhronosGroup
+[glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) repository: copy the folders you want from
+its `Models` folder into `test-models/`, keeping their layout (for example `test-models/Box/glTF-Binary/Box.glb`).
+Each model has its own license in that repository. The folder is ignored by Git and must never be committed; when it
+is missing (as on CI), these tests skip themselves.
+
 While the module only holds `package-info.java` files, there is nothing to test or document, so the tests, the
 coverage check and Javadoc are skipped. As soon as the first class is added, the build fails until that code has
 tests (the `requireTests` task) and those tests meet the coverage floor.

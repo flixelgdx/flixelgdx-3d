@@ -12,9 +12,9 @@
 </div>
 
 > [!WARNING]
-> FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes and spheres) with simple
-> materials, a 3D camera, directional lights and a depth buffer (see [What exists today](#what-exists-today)). Model
-> loading, culling, transparency and physics are still being built.
+> FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
+> models) with simple materials, a 3D camera, directional lights and a depth buffer (see
+> [What exists today](#what-exists-today)). Culling, transparency, animation and physics are still being built.
 
 ---
 
@@ -47,6 +47,10 @@ the web), and its shaders are written in WGSL.
   orthographic); `FlixelModel` (a mesh with a material); `FlixelMesh` with built-in boxes, planes and spheres;
   `FlixelMaterial` with an unlit and a lit (Lambert) shader, a base color, an optional texture, and custom WGSL
   shaders with uniforms set by name; and `FlixelLight` (directional) plus the scene's ambient color.
+- **glTF 2.0 models**: `new FlixelModel().loadModel(file)` loads a static `.glb` or `.gltf` file (meshes,
+  materials, textures and the node tree). The file is loaded once through `Flixel.assets` and shared by every model
+  that shows it (`FlixelModelData`), and each part of the model is a `FlixelModelNode` you can find by name and move.
+  Skins, animations and morph targets are ignored for now.
 
 ```java
 public class PlayState extends FlixelState {
@@ -62,6 +66,10 @@ public class PlayState extends FlixelState {
     scene.add(crate);
     scene.add(new FlixelModel(FlixelMesh.plane(10f, 10f), FlixelMaterial.lit(FlixelColor.GRAY), 0f, -0.5f, 0f));
 
+    // A glTF model exported from Blender or any other 3D tool.
+    FlixelModel duck = new FlixelModel().loadModel(Flixel.files.internal("models/duck.glb"));
+    scene.add(duck.setPosition(2f, -0.5f, 0f));
+
     add(scene); // The 3D world is now part of the 2D state.
   }
 }
@@ -75,7 +83,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 
 - 3D math (vectors, matrices, quaternions) that does not create garbage every frame
 - Transforms, the 3D scene, and a 3D camera (done)
-- Meshes (done) and glTF model loading
+- Meshes and static glTF model loading (done)
 - Basic materials and depth testing (done), culling, and sorting for transparent objects
 - Arcade physics: velocity, drag, box overlap, and raycasts
 

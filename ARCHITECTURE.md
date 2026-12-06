@@ -4,7 +4,8 @@ FlixelGDX 3D is the 3D extension for [FlixelGDX](https://github.com/flixelgdx/fl
 it is put together and why.
 
 > [!NOTE]
-> The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene and its renderer exist (see
+> The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene, its renderer and static glTF
+> loading exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -77,8 +78,10 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
   shared; `load(FlixelFile)` reads a custom one, usually from `shaders/3d/`. The uniform struct at
   `@group(1) @binding(0)` is laid out with the framework's `FlixelWgslLayout`, the same parser 2D shaders use.
 - **`FlixelMaterial`**: a shader plus a base color, an optional texture (`setTexture(...)`, or `loadTexture(...)`
-  through `Flixel.assets`), double-sided drawing, and its own copy of the shader's uniforms, set by name with
-  `setUniform(...)` (stored in the framework's `FlixelUniformBuffer`).
+  through `Flixel.assets`) with its own filter and wrap modes, double-sided drawing, and its own copy of the shader's
+  uniforms, set by name with `setUniform(...)` (stored in the framework's `FlixelUniformBuffer`). It also keeps an
+  alpha mode and cutoff, an emissive color, and metallic and roughness values, filled in by glTF files for the
+  transparency and realistic shading that come later; the built-in shaders do not use them yet.
 - **`FlixelRenderer3d`**: the object `draw3d(...)` receives. `drawMesh(mesh, material, worldMatrix)` records one
   draw. There is one renderer for the game.
 - **`FlixelWgsl3d`**: the 3D shader contract: the preamble text and the sizes and names the renderer and the shader
@@ -129,7 +132,7 @@ mirroring the 2D contract:
 | 0 / 1 | `flixelObject` | Model matrix and normal matrix (112 bytes) | Uniform ring, dynamic offset per draw |
 | 0 / 2 | `flixelMaterial` | Base color (16 bytes) | The material's own small buffer, written when the color changes |
 | 0 / 3 | `flixelTexture` | The material's texture, or a white pixel | Material bind group |
-| 0 / 4 | `flixelSampler` | Nearest or linear (from the texture's smooth flag), repeating | Material bind group |
+| 0 / 4 | `flixelSampler` | The material's filter (by default the texture's smooth flag) and wrap modes | Material bind group, one shared sampler per combination |
 | 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
 
 Every draw binds group 0 with two dynamic offsets (the scene's frame slice and the object's slice). The ring is one
@@ -152,6 +155,46 @@ back with `flixel3d_to_srgb(...)`, so lighting adds up correctly without changin
 
 There is **no MSAA** yet: the scene targets have one sample, like the framework's render targets. Materials are
 **opaque**: they write their color without blending, and transparency sorting comes later.
+
+### glTF models (`org.flixelgdx.g3d`)
+
+`new FlixelModel().loadModel(file)` loads a static glTF 2.0 file, `.glb` or `.gltf`:
+
+```java
+FlixelModel car = new FlixelModel().loadModel(Flixel.files.internal("models/car.glb")).setPosition(0f, 0f, -4f);
+scene.add(car);
+car.findNode("FrontLeftWheel").rotate(1f, 0f, 0f, 90f);   // One part of the model moves on its own.
+car.setMaterial("Body", FlixelMaterial.lit(FlixelColor.RED)); // One mesh is painted differently, in this car only.
+```
+
+Loading is split the same way the framework splits images into `FlixelGraphic` and sprites:
+
+- **`FlixelGltf`** (package-private) reads the file into plain arrays without touching the GPU, so the asset manager
+  can run it on a worker thread. It reads the GLB container (header, JSON chunk, binary chunk) and `.gltf` JSON with
+  external buffers and images found next to the file through the asset manager's file resolver, or base64 `data:`
+  URIs. Buffer views with a stride and accessors of every component type (normalized or not) are copied into the
+  extension's 8-float vertex layout. Triangles, triangle strips and fans are drawn (points and lines are skipped with
+  a warning), missing normals become flat normals and missing indices are generated, as the specification asks.
+  `KHR_materials_unlit`, `KHR_mesh_quantization` and `KHR_texture_transform` are supported. Sparse accessors, other
+  required extensions (such as Draco compression) and broken data fail with a `FlixelGltfException` whose message
+  names the file and the problem. Skins, animations, morph targets and cameras are ignored without failing.
+- **`FlixelModelData`** is the shared, loaded file: one `FlixelMesh` per primitive, one `FlixelMaterial` per glTF
+  material, the textures and the node tree, all in the file's order so later features (animations refer to nodes by
+  index) can find them. A `.glb` and `.gltf` loader is registered with `Flixel.assets`, so a file is loaded once,
+  ref-counted by its handle, uploaded to the GPU once, and destroyed by `Flixel.assets.unload(path)`. Images inside
+  the file become textures the data owns; image files next to it are loaded through `Flixel.assets` and shared with
+  sprites. glTF's linear color factors are converted to the on-screen colors the extension stores.
+- **`FlixelModel`** keeps what differs per model: one **`FlixelModelNode`** (a `FlixelObject3d`) per node of the
+  file, attached to each other and to the model with `addChild(...)`, and the material of each primitive. Parenting
+  is transform-only, so the model draws the tree itself: `draw3d(...)` walks a flat array of nodes and draws every
+  primitive of every visible node in the default scene with that node's world matrix, which is only rebuilt after
+  the model or a node above it moved. Nothing is allocated while drawing.
+
+glTF is y-up, right-handed and in meters with `+z` forward, like this extension, so nothing is flipped. Its texture
+coordinates start at the top-left of the image, like the framework's textures, so textures are not mirrored either.
+Images are decoded by the platform: desktop (stb_image) and Android (`BitmapFactory`) decode PNG and JPEG anywhere.
+The web can only decode images asynchronously, so images stored inside a `.glb` or a `data:` URI are not drawn there
+(a warning says so), and image files next to a `.gltf` must be loaded with `Flixel.assets.load(...)` before the model.
 
 ## The plan
 
@@ -222,8 +265,8 @@ Full rigid-body physics may come later as an optional module.
 
 ### Planned phases
 
-1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials and depth (all done), then
-   glTF loading, culling, transparency sorting, and arcade physics.
+1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials, depth and static glTF
+   loading (all done), then culling, transparency sorting, and arcade physics.
 2. **Stylized track**: billboard sprites, toon shading, and retro looks.
 3. **Realistic track**: PBR, shadows, skinning, and instancing.
 
