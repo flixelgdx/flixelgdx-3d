@@ -110,6 +110,14 @@ class FlixelWgsl3dTest {
     assertEquals(208, frame.getOffset(frame.find("ambient")));
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_MAX_LIGHTS: u32 = " + FlixelWgsl3d.MAX_LIGHTS + "u;"));
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("array<Flixel3dLight, " + FlixelWgsl3d.MAX_LIGHTS + ">"));
+    FlixelWgslLayout light = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dLight");
+    assertEquals(32, light.getOffset(light.find("position")));
+    assertEquals(44, light.getOffset(light.find("range")));
+    assertEquals(48, light.getOffset(light.find("cone")));
+    for (FlixelLight.Type type : FlixelLight.Type.values()) {
+      assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_LIGHT_" + type.name() + ": u32 = " + type.ordinal()
+          + "u;"), type.name());
+    }
   }
 
   @Test

@@ -298,6 +298,29 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void pointAndSpotLightsLightLitAndToonMaterialsWithoutValidationErrors() {
+    FlixelMesh mesh = FlixelMesh.sphere(0.5f, 8, 4);
+    FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);
+    FlixelMaterial toon = FlixelMaterial.toon(FlixelColor.ORANGE);
+    FlixelModel carrier = new FlixelModel(mesh, lit, -1f, 0f, 0f);
+    scene.add(carrier);
+    scene.add(new FlixelModel(mesh, toon, 1f, 0f, 0f));
+    scene.addLight(FlixelLight.point(0f, 1f, 1f).setIntensity(4f).setRange(6f));
+    scene.addLight(FlixelLight.spot(0f, 3f, 0f, 0f, -1f, 0f, 15f, 30f).setIntensity(10f));
+    scene.addLight(FlixelLight.point(0f, 0.5f, 0f).attachTo(carrier));
+    for (int i = 0; i < 10; i++) {
+      scene.addLight(FlixelLight.point(i, 0f, -3f).setColor(FlixelColor.BLUE));
+    }
+    assertFrameIsValid();
+    assertEquals(2, renderer().getFrameDraws());
+    carrier.setPosition(-2f, 0f, 0f);
+    assertFrameIsValid();
+    mesh.destroy();
+    lit.destroy();
+    toon.destroy();
+  }
+
+  @Test
   void pipelinesAreBuiltOnceAndReusedEveryFrame() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);

@@ -33,6 +33,7 @@ import org.flixelgdx.collections.FlixelLongMap;
 import org.flixelgdx.g3d.math.FlixelBox3;
 import org.flixelgdx.g3d.math.FlixelFrustum;
 import org.flixelgdx.g3d.math.FlixelMatrix3d;
+import org.flixelgdx.g3d.math.FlixelVector3;
 import org.flixelgdx.graphics.FlixelImage;
 import org.flixelgdx.graphics.FlixelTexture;
 import org.flixelgdx.graphics.FlixelUniformBuffer;
@@ -162,6 +163,8 @@ public final class FlixelRenderer3d {
   private static final int OUTLINE_START = FlixelWgsl3d.OUTLINE_OFFSET / 4;
   private static final int CULL_MODES = 3;
   private static final int LIGHT_DIRECTIONAL = 0;
+  private static final int LIGHT_POINT = 1;
+  private static final int LIGHT_SPOT = 2;
   private static final int WRAP_MODES = 3;
   private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
   private static final int INITIAL_BLENDED = 16;
@@ -183,6 +186,10 @@ public final class FlixelRenderer3d {
   private final float[] materialData = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
   private final int[] dynamicOffsets = new int[2];
   private final float[] outlineExtras = new float[EXTRA_FLOATS];
+  // The lights picked for the scene being written, and their scores (see pickLights(...)).
+  private final int[] lightOrder = new int[FlixelWgsl3d.MAX_LIGHTS];
+  private final float[] lightScores = new float[FlixelWgsl3d.MAX_LIGHTS];
+  private final FlixelVector3 lightVector = new FlixelVector3();
   // One sampler per filter (nearest, linear) and wrap mode on each axis, created the first time a material needs it.
   private final GpuSampler[] samplers = new GpuSampler[2 * WRAP_MODES * WRAP_MODES];
   private final GpuLimits limits = new GpuLimits();
@@ -1127,27 +1134,30 @@ public final class FlixelRenderer3d {
     frameData[53] = Float.floatToRawIntBits(ambient.getGreen());
     frameData[54] = Float.floatToRawIntBits(ambient.getBlue());
     frameData[55] = Float.floatToRawIntBits(ambient.getAlpha());
+    int count = pickLights(target.getLights(), w[FlixelMatrix.M03], w[FlixelMatrix.M13], w[FlixelMatrix.M23]);
     FlixelArray<FlixelLight> lights = target.getLights();
-    int count = 0;
-    for (int i = 0, n = lights.getSize(); i < n && count < FlixelWgsl3d.MAX_LIGHTS; i++) {
-      FlixelLight light = lights.get(i);
-      if (light == null || !light.isEnabled()) {
-        continue;
-      }
-      int at = LIGHTS_START + count * LIGHT_INTS;
-      FlixelColor color = light.getColor();
-      frameData[at] = Float.floatToRawIntBits(light.getDirectionX());
-      frameData[at + 1] = Float.floatToRawIntBits(light.getDirectionY());
-      frameData[at + 2] = Float.floatToRawIntBits(light.getDirectionZ());
+    for (int i = 0; i < count; i++) {
+      FlixelLight light = lights.get(lightOrder[i]);
+      int at = LIGHTS_START + i * LIGHT_INTS;
+      FlixelVector3 direction = light.getWorldDirection(lightVector);
+      frameData[at] = Float.floatToRawIntBits(direction.x);
+      frameData[at + 1] = Float.floatToRawIntBits(direction.y);
+      frameData[at + 2] = Float.floatToRawIntBits(direction.z);
       frameData[at + 3] = kindOf(light.getType());
+      FlixelColor color = light.getColor();
       frameData[at + 4] = Float.floatToRawIntBits(color.getRed());
       frameData[at + 5] = Float.floatToRawIntBits(color.getGreen());
       frameData[at + 6] = Float.floatToRawIntBits(color.getBlue());
       frameData[at + 7] = Float.floatToRawIntBits(light.getIntensity());
-      for (int k = 8; k < LIGHT_INTS; k++) {
-        frameData[at + k] = 0;
-      }
-      count++;
+      FlixelVector3 position = light.getWorldPosition(lightVector);
+      frameData[at + 8] = Float.floatToRawIntBits(position.x);
+      frameData[at + 9] = Float.floatToRawIntBits(position.y);
+      frameData[at + 10] = Float.floatToRawIntBits(position.z);
+      frameData[at + 11] = Float.floatToRawIntBits(light.getRange());
+      frameData[at + 12] = Float.floatToRawIntBits(light.getCosInner());
+      frameData[at + 13] = Float.floatToRawIntBits(light.getCosOuter());
+      frameData[at + 14] = 0;
+      frameData[at + 15] = 0;
     }
     frameData[51] = count;
     FlixelColor fog = target.getFogColor();
@@ -1165,9 +1175,68 @@ public final class FlixelRenderer3d {
     frameData[RESOLUTION_START + 3] = Float.floatToRawIntBits(FlixelStyle.levels(target.getColorDepth()));
   }
 
+  /**
+   * Picks the enabled lights a scene sends to its shaders, at most {@value FlixelWgsl3d#MAX_LIGHTS}, and keeps their
+   * indices in {@link #lightOrder}: directional lights first, in the order they were added, then point and spot lights
+   * by the distance from the camera to the edge of their reach (their distance minus their range, or their distance
+   * without a range). Lights with the same score keep their order. Nothing is allocated.
+   *
+   * @param lights The scene's lights.
+   * @param eyeX The camera's x position in the world.
+   * @param eyeY The camera's y position in the world.
+   * @param eyeZ The camera's z position in the world.
+   * @return How many lights were picked.
+   */
+  int pickLights(FlixelArray<FlixelLight> lights, float eyeX, float eyeY, float eyeZ) {
+    int[] order = lightOrder;
+    float[] scores = lightScores;
+    int count = 0;
+    for (int i = 0, n = lights.getSize(); i < n; i++) {
+      FlixelLight light = lights.get(i);
+      if (light == null || !light.isEnabled()) {
+        continue;
+      }
+      float score = -1f;
+      if (light.getType() != FlixelLight.Type.DIRECTIONAL) {
+        FlixelVector3 position = light.getWorldPosition(lightVector);
+        float dx = position.x - eyeX;
+        float dy = position.y - eyeY;
+        float dz = position.z - eyeZ;
+        score = Math.max(0f, (float) Math.sqrt(dx * dx + dy * dy + dz * dz) - light.getRange());
+      }
+      // An insertion into the sorted list of the best lights so far; a full list drops its last one.
+      int at = count;
+      while (at > 0 && scores[at - 1] > score) {
+        at--;
+      }
+      if (at >= order.length) {
+        continue;
+      }
+      int last = Math.min(count, order.length - 1);
+      for (int j = last; j > at; j--) {
+        order[j] = order[j - 1];
+        scores[j] = scores[j - 1];
+      }
+      order[at] = i;
+      scores[at] = score;
+      count = Math.min(count + 1, order.length);
+    }
+    return count;
+  }
+
+  /**
+   * Returns the index of the light picked in place {@code i} by the last
+   * {@link #pickLights(FlixelArray, float, float, float)}.
+   */
+  int getPickedLight(int i) {
+    return lightOrder[i];
+  }
+
   private static int kindOf(FlixelLight.Type type) {
     return switch (type) {
       case DIRECTIONAL -> LIGHT_DIRECTIONAL;
+      case POINT -> LIGHT_POINT;
+      case SPOT -> LIGHT_SPOT;
     };
   }
 

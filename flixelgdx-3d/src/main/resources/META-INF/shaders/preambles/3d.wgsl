@@ -29,11 +29,15 @@
 // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
 // flixel3d_to_srgb(...) convert between the two, and flixel3d_light(...) returns linear light.
 
-// The most lights a scene sends to its shaders. Lights past this count are ignored.
+// The most lights a scene sends to its shaders. A scene with more enabled lights picks which ones to send every frame.
 const FLIXEL3D_MAX_LIGHTS: u32 = 8u;
 
-// The light kind of a directional light, like the sun: same direction everywhere, no position.
+// The light kinds (FlixelLight.Type): a directional light, like the sun (same direction everywhere, no position), a
+// point light, like a light bulb (every direction from a position), and a spot light, like a flashlight (a cone from a
+// position).
 const FLIXEL3D_LIGHT_DIRECTIONAL: u32 = 0u;
+const FLIXEL3D_LIGHT_POINT: u32 = 1u;
+const FLIXEL3D_LIGHT_SPOT: u32 = 2u;
 
 // The fog kinds of a scene (FlixelScene3d.FogMode): no fog, fog that thickens evenly between a start and an end
 // distance, and fog that thickens exponentially with the distance.
@@ -50,19 +54,20 @@ const FLIXEL3D_RETRO_DITHER: u32 = 4u;
 
 // One light of the scene.
 struct Flixel3dLight {
-  // The direction the light travels in world space, normalized (directional lights).
+  // The direction the light travels in world space, normalized (directional and spot lights).
   direction: vec3f,
   // The light kind, such as FLIXEL3D_LIGHT_DIRECTIONAL.
   kind: u32,
   // The light color, as it appears on screen (sRGB).
   color: vec3f,
-  // How strong the light is. 1 is full strength.
+  // How strong the light is. 1 is full strength for a directional light, and full strength at 1 meter for a point or
+  // spot light.
   intensity: f32,
-  // The position of the light in world space. Reserved for lights that have a position.
+  // The position of the light in world space (point and spot lights).
   position: vec3f,
-  // How far the light reaches, in meters. Reserved for lights that have a position.
+  // How far the light reaches, in meters, or 0 when it is never cut off (point and spot lights).
   range: f32,
-  // The cosines of the inner and outer cone angles. Reserved for lights shaped like a cone.
+  // The cosines of the inner and outer cone angles (spot lights).
   cone: vec2f,
 }
 
@@ -223,17 +228,56 @@ fn flixel3d_to_srgb(color: vec3f) -> vec3f {
   return pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
 }
 
-// Returns the linear light that reaches a surface: the ambient light plus every light (Lambert).
+// Returns how much of a light's strength is left after it traveled some distance: glTF's recommended falloff,
+// clamp(1 - (distance / range)^4, 0, 1) / distance^2. The inverse square weakens it with distance, and the window takes
+// it smoothly to 0 at the range; a range of 0 never cuts it off. FlixelLight.rangeFalloff(...) is the same math.
+fn flixel3d_range_falloff(distanceSquared: f32, range: f32) -> f32 {
+  let d2 = max(distanceSquared, 0.0001);
+  var window = 1.0;
+  if (range > 0.0) {
+    let ratio = d2 / (range * range);
+    window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+  }
+  return window / d2;
+}
+
+// Returns how much of a spot light reaches a direction: from 0 outside the outer cone to 1 inside the inner cone, with
+// a squared curve in between, as glTF recommends. cosAngle is the cosine of the angle between the light's direction and
+// the direction from the light to the point. FlixelLight.coneFalloff(...) is the same math.
+fn flixel3d_cone_falloff(cosAngle: f32, cosInner: f32, cosOuter: f32) -> f32 {
+  let scale = 1.0 / max(0.001, cosInner - cosOuter);
+  let amount = clamp((cosAngle - cosOuter) * scale, 0.0, 1.0);
+  return amount * amount;
+}
+
+// Returns, for one light and a point in the world, the normalized direction from the point toward the light in xyz,
+// and how much of the light reaches the point in w (1 for a directional light, the distance falloff for a point light,
+// and the distance and cone falloff for a spot light). The light's color and intensity are not included.
+fn flixel3d_light_at(light: Flixel3dLight, worldPosition: vec3f) -> vec4f {
+  if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
+    return vec4f(-light.direction, 1.0);
+  }
+  let offset = light.position - worldPosition;
+  let distanceSquared = max(dot(offset, offset), 0.0001);
+  let toLight = offset * inverseSqrt(distanceSquared);
+  var amount = flixel3d_range_falloff(distanceSquared, light.range);
+  if (light.kind == FLIXEL3D_LIGHT_SPOT) {
+    amount *= flixel3d_cone_falloff(dot(light.direction, -toLight), light.cone.x, light.cone.y);
+  }
+  return vec4f(toLight, amount);
+}
+
+// Returns the linear light that reaches a surface: the ambient light plus every light (Lambert), each faded by its
+// distance and cone (see flixel3d_light_at(...)).
 fn flixel3d_light(normal: vec3f, worldPosition: vec3f) -> vec3f {
   let n = normalize(normal);
   var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
   let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
   for (var i = 0u; i < count; i++) {
     let light = flixelFrame.lights[i];
-    if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
-      let amount = max(dot(n, -light.direction), 0.0);
-      total += flixel3d_to_linear(light.color) * light.intensity * amount;
-    }
+    let at = flixel3d_light_at(light, worldPosition);
+    let amount = max(dot(n, at.xyz), 0.0) * at.w;
+    total += flixel3d_to_linear(light.color) * light.intensity * amount;
   }
   return total;
 }
@@ -249,18 +293,18 @@ fn flixel3d_toon_band(amount: f32, bands: f32) -> f32 {
   return band / (count - 1.0);
 }
 
-// Returns the linear light that reaches a surface like flixel3d_light(...), with the amount of every light split into
-// flat bands by flixel3d_toon_band(...). The ambient light is not split, so the dark side keeps its color.
+// Returns the linear light that reaches a surface like flixel3d_light(...), with the amount of every light (its angle,
+// distance and cone together) split into flat bands by flixel3d_toon_band(...). The ambient light is not split, so the
+// dark side keeps its color.
 fn flixel3d_toon_light(normal: vec3f, worldPosition: vec3f, bands: f32) -> vec3f {
   let n = normalize(normal);
   var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
   let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
   for (var i = 0u; i < count; i++) {
     let light = flixelFrame.lights[i];
-    if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
-      let amount = flixel3d_toon_band(max(dot(n, -light.direction), 0.0), bands);
-      total += flixel3d_to_linear(light.color) * light.intensity * amount;
-    }
+    let at = flixel3d_light_at(light, worldPosition);
+    let amount = flixel3d_toon_band(max(dot(n, at.xyz), 0.0) * at.w, bands);
+    total += flixel3d_to_linear(light.color) * light.intensity * amount;
   }
   return total;
 }

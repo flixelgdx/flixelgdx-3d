@@ -290,4 +290,48 @@ class FlixelRenderer3dTest {
     assertEquals(1, renderer.getOutlineCount());
     scene.destroy();
   }
+
+  @Test
+  void upToEightLightsAreSentInTheOrderTheyWereAdded() {
+    FlixelRenderer3d renderer = new FlixelRenderer3d();
+    FlixelArray<FlixelLight> lights = new FlixelArray<>(FlixelLight[]::new);
+    lights.add(FlixelLight.point(0f, 0f, 0f));
+    lights.add(FlixelLight.directional(0f, -1f, 0f).setEnabled(false));
+    lights.add(null);
+    lights.add(FlixelLight.spot(0f, 0f, -1f, 0f, 0f, -1f));
+    assertEquals(2, renderer.pickLights(lights, 0f, 0f, 0f));
+    assertEquals(0, renderer.getPickedLight(0));
+    assertEquals(3, renderer.getPickedLight(1));
+  }
+
+  @Test
+  void withMoreThanEightLightsDirectionalLightsComeFirstThenTheNearestReach() {
+    FlixelRenderer3d renderer = new FlixelRenderer3d();
+    FlixelArray<FlixelLight> lights = new FlixelArray<>(FlixelLight[]::new);
+    for (int i = 0; i < 10; i++) {
+      lights.add(FlixelLight.point(100f - i * 10f, 0f, 0f));
+    }
+    lights.add(FlixelLight.directional(0f, -1f, 0f));
+    lights.add(FlixelLight.point(1000f, 0f, 0f).setRange(985f));
+    lights.add(FlixelLight.directional(1f, -1f, 0f));
+    assertEquals(FlixelWgsl3d.MAX_LIGHTS, renderer.pickLights(lights, 0f, 0f, 0f));
+    assertEquals(10, renderer.getPickedLight(0), "directional lights first, in their order");
+    assertEquals(12, renderer.getPickedLight(1));
+    assertEquals(9, renderer.getPickedLight(2), "the point light at 10 meters");
+    assertEquals(11, renderer.getPickedLight(3), "a far light whose range nearly reaches the camera counts as near");
+    assertEquals(8, renderer.getPickedLight(4));
+    assertEquals(7, renderer.getPickedLight(5));
+    assertEquals(6, renderer.getPickedLight(6));
+    assertEquals(5, renderer.getPickedLight(7), "the farther point lights are left out");
+
+    FlixelArray<FlixelLight> suns = new FlixelArray<>(FlixelLight[]::new);
+    for (int i = 0; i < 12; i++) {
+      suns.add(FlixelLight.directional(0f, -1f, 0f));
+    }
+    suns.add(FlixelLight.point(0f, 0f, 0f));
+    assertEquals(FlixelWgsl3d.MAX_LIGHTS, renderer.pickLights(suns, 0f, 0f, 0f));
+    for (int i = 0; i < FlixelWgsl3d.MAX_LIGHTS; i++) {
+      assertEquals(i, renderer.getPickedLight(i), "the first eight suns, in order");
+    }
+  }
 }

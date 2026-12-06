@@ -252,8 +252,21 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
-   * Adds a light to this scene. Up to {@value FlixelWgsl3d#MAX_LIGHTS} enabled lights shine at once; later ones are
-   * ignored.
+   * Adds a light to this scene.
+   *
+   * <p>Up to {@value FlixelWgsl3d#MAX_LIGHTS} enabled lights shine at once, because every lit pixel goes through each
+   * of them. A scene with more enabled lights picks {@value FlixelWgsl3d#MAX_LIGHTS} of them again every frame, so the
+   * lights that matter most for what the camera sees are the ones that shine:
+   *
+   * <ol>
+   *   <li>Directional lights come first, in the order they were added, because they reach everything.</li>
+   *   <li>Point and spot lights fill the remaining places, nearest first: a light counts by the distance from the
+   *       camera to the edge of its reach (its distance minus its range, or its distance when it has no range), so a
+   *       light whose range covers the camera always counts as near. Lights at the same distance keep their order.</li>
+   * </ol>
+   *
+   * <p>A light that is not picked is ignored for that frame. Giving point and spot lights a range
+   * ({@link FlixelLight#setRange(float)}) makes the choice match what they light.
    *
    * @param light The light to add.
    * @return The light, for chaining.
@@ -902,8 +915,8 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
-   * Returns the lights of this scene, in the order they shine. The array belongs to the scene; you may add, remove
-   * and reorder lights in it directly.
+   * Returns the lights of this scene, in the order they were added. The array belongs to the scene; you may add,
+   * remove and reorder lights in it directly. See {@link #addLight(FlixelLight)} for which ones shine.
    *
    * @return The live list of lights.
    */
