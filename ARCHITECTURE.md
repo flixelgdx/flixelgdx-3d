@@ -5,7 +5,7 @@ it is put together and why.
 
 > [!NOTE]
 > The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
-> culling and transparency) and static glTF loading exist (see
+> culling and transparency), static glTF loading, arcade physics and raycasts exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -40,6 +40,9 @@ relationship is why it lives in its own repository.
   moves into the axis-aligned box around its turned and scaled corners.
 - **`FlixelFrustum`**: the six planes around what a camera sees, read from a view-projection matrix for either clip
   depth range, with point, sphere and box tests that answer inside, outside or intersecting.
+- **`FlixelRay`**: an origin and a unit direction, with ray against box (slab method), sphere and triangle
+  (Moller-Trumbore, both sides) tests that return the distance or `FlixelRay.MISS` and can fill the surface normal. A
+  ray that starts inside a box or sphere hits it at distance 0.
 
 Every method changes an object in place or writes into an `out` parameter, so nothing allocates per frame. Methods
 that take degrees use the plain name; methods that take radians add a `Rad` suffix.
@@ -247,6 +250,72 @@ Images are decoded by the platform: desktop (stb_image) and Android (`BitmapFact
 The web can only decode images asynchronously, so images stored inside a `.glb` or a `data:` URI are not drawn there
 (a warning says so), and image files next to a `.gltf` must be loaded with `Flixel.assets.load(...)` before the model.
 
+### Arcade physics (`org.flixelgdx.g3d.physics`)
+
+The 2D framework's arcade physics with one more axis. There is no world gravity, like in 2D: an object falls when the
+game gives it an acceleration.
+
+- **Hitboxes.** Every `FlixelObject3d` has a width, height and depth, centered on its position plus an offset
+  (`setHitbox(...)`). A new object's hitbox is empty, and empty hitboxes never overlap or get hit. A `FlixelModel`
+  sizes its hitbox to its mesh (or to every mesh of a loaded file's default scene) when the mesh is set or the file is
+  loaded; `updateHitbox()` measures it again after turning or scaling the model. Hitboxes are **axis-aligned in world
+  space** and never turn or scale with the object, the same way a 2D hitbox ignores a sprite's angle. They are placed
+  from the object's own position, so physics objects should have no parent.
+- **Collision settings**, copied from `FlixelObject`: `immovable`, `elasticity`, `mass`, the sides that may collide
+  (`allowCollisions`), and the sides touching something (`touching`, `wasTouching`, `isTouching(...)`,
+  `justTouched(...)`), cleared at the end of every update. `FlixelDirectionFlags3d` names the six sides (`LEFT` and
+  `RIGHT` on x, `DOWN` and `UP` on y, `BACK` and `FRONT` on z, where `FRONT` faces `+z`) plus `FLOOR`, `CEILING`,
+  `WALL` and `ANY`; the four 2D sides keep the 2D values.
+- **`FlixelPhysics3d`** holds the entry points, as static methods like `Flixel.overlap(...)` and
+  `Flixel.collide(...)` in 2D: `overlap(a, b[, notify, process])`, `collide(a, b[, notify[, process]])` and
+  `raycast(...)`. They live in their own class rather than on the scene because they work on any object or group, in
+  a scene or not, and a 3D game has no single current scene the way a 2D game has a current state. Each side may be an
+  object or a group (nested groups included); the same group on both sides checks each pair of its members once.
+- **Separation** (`FlixelObject3d.separate(...)`) runs on x, then y, then z, each axis like the 2D framework's
+  `separateX` and `separateY`: on one axis, two objects hit only if they overlap after moving along that axis while
+  standing where they started the frame on the other two, so objects collide on the side they came in from. An
+  object hitting an immovable one is pushed out and takes the immovable object's velocity minus its own times its
+  elasticity; two movable objects are each pushed half way and leave with the average velocity, or, with elasticity,
+  with the velocities of a collision between their masses scaled by the average elasticity. Overlaps deeper than the
+  distance both moved plus `SEPARATE_BIAS` (0.1 meters) are left alone.
+- **Broad phase.** Both sides are flattened into reusable lists. A few pairs are tested directly; otherwise the second
+  side goes into a spatial hash of cube cells about twice the average object size, and objects covering more than 27
+  cells go into a list every query checks. The lists and index arrays only grow (by doubling) when a call needs more
+  room than any call before, one set per nesting level so callbacks may check again, so nothing is allocated once
+  they fit the game's largest groups.
+
+### Raycasts and picking
+
+- **`FlixelPhysics3d.raycast(objectOrGroup, ray, maxDistance, filter, precise, hit)`** walks the objects that exist
+  and are active, asks the filter, and keeps the nearest hitbox hit. With `precise`, a `FlixelModel` whose hitbox is
+  hit is then tested against the triangles it draws (`FlixelModel.raycastTriangles(...)`): the ray is moved into each
+  mesh's space with the inverse world matrix, tested against the mesh's bounds, then against every triangle, and the
+  normal is moved back with the inverse transpose and turned toward the ray.
+- **`FlixelRaycastHit`** is the reusable result: the object, the point, the normal, the distance, and for precise
+  hits the mesh, the triangle index and the `FlixelModelNode` of a loaded file.
+- **`FlixelScene3d.raycast(...)`** runs it on the scene's members, and **`raycastScreen(x, y, ...)`** first turns a
+  point in the scene's 2D coordinates into a ray (`getScreenRay(...)`): the point is moved into the scene's
+  rectangle (undoing its angle), turned into clip space, and unprojected through the inverse of the camera's combined
+  matrix at the near and far planes, for either depth range. The ray starts on the near plane, so screen hit
+  distances are measured from there.
+- **CPU mesh data.** Precise picking reads `FlixelMesh.getVertices()` and `getIndices()`. Every mesh (built-in shapes
+  and glTF primitives) already keeps those arrays in memory to upload them again after a GPU loss, so picking adds no
+  memory: the cost is the mesh itself, 32 bytes per vertex plus 4 bytes per index, which was already paid.
+
+```java
+FlixelModel floor = new FlixelModel(FlixelMesh.box(10f, 1f, 10f), FlixelMaterial.lit(FlixelColor.GRAY), 0f, -0.5f, 0f)
+    .setImmovable(true);
+FlixelModel ball = new FlixelModel(FlixelMesh.sphere(0.5f), FlixelMaterial.lit(FlixelColor.RED), 0f, 4f, 0f)
+    .setElasticity(0.7f);
+ball.setAcceleration(0f, -9.81f, 0f);
+
+// In update(...), after super.update(elapsed):
+FlixelPhysics3d.collide(ball, floor); // The ball lands, bounces, and ball.isTouching(FLOOR) becomes true.
+if (scene.raycastScreen(Flixel.mouse.getWorldX(), Flixel.mouse.getWorldY(), null, true, hit)) {
+  // hit.getObject() is under the mouse, tested against its triangles.
+}
+```
+
 ## The plan
 
 ### A 3D scene is a 2D object
@@ -311,13 +380,14 @@ normals, and so on) than a 2D sprite vertex. The preamble ships at `META-INF/sha
 ### Physics
 
 Physics starts with **arcade physics**, the same idea as the framework's 2D physics: velocity, drag, box overlap and
-raycasts. Queries fill reusable result objects (for example `raycastScreen(x, y, hit)`), so they create no garbage.
-Full rigid-body physics may come later as an optional module.
+raycasts (done, see [Arcade physics](#arcade-physics-orgflixelgdxg3dphysics)). Queries fill reusable result objects
+(for example `raycastScreen(x, y, hit)`), so they create no garbage. Full rigid-body physics may come later as an
+optional module.
 
 ### Planned phases
 
 1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials, depth, static glTF
-   loading, frustum culling and transparency (all done), then arcade physics.
+   loading, frustum culling, transparency and arcade physics (all done).
 2. **Stylized track**: billboard sprites, toon shading, and retro looks.
 3. **Realistic track**: PBR, shadows, skinning, and instancing.
 

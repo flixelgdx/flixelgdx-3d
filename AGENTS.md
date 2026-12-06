@@ -20,8 +20,8 @@ Maven Central / JitPack coordinate. Runtime verification happens in a separate g
 extension.
 
 The extension is in its first phase: the 3D math, the 3D object hierarchy, the scene, the camera, meshes, simple
-materials, directional lights, the renderer and static glTF loading exist. Culling, transparency, animation and
-physics do not yet.
+materials, directional lights, the renderer, static glTF loading, frustum culling, transparency, arcade physics and
+raycasts exist. Animation does not yet.
 See `ARCHITECTURE.md` for what exists and the planned design.
 
 ---

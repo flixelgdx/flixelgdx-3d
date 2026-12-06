@@ -14,8 +14,8 @@
 > [!WARNING]
 > FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
 > models) with simple materials, see-through and cut-out surfaces, a 3D camera, directional lights and a depth buffer,
-> and skips what the camera cannot see (see [What exists today](#what-exists-today)). Animation and physics are still
-> being built.
+> skips what the camera cannot see, and has arcade physics with raycasts and mouse picking (see
+> [What exists today](#what-exists-today)). Animation is still being built.
 
 ---
 
@@ -60,6 +60,14 @@ the web), and its shaders are written in WGSL.
   materials, textures and the node tree). The file is loaded once through `Flixel.assets` and shared by every model
   that shows it (`FlixelModelData`), and each part of the model is a `FlixelModelNode` you can find by name and move.
   Skins, animations and morph targets are ignored for now.
+- **Arcade physics** (`org.flixelgdx.g3d.physics`): every `FlixelObject3d` has an axis-aligned hitbox (a model sizes
+  it to its mesh), with `immovable`, `elasticity`, `mass`, allowed sides and touching flags like 2D objects.
+  `FlixelPhysics3d.overlap(...)` and `collide(...)` check objects and groups against each other, with a spatial hash
+  that creates no garbage, and `collide` pushes objects apart one axis at a time like the 2D framework. There is no
+  world gravity: give falling objects an acceleration.
+- **Raycasts and picking**: `FlixelRay` tests rays against boxes, spheres and triangles, and
+  `scene.raycast(...)` and `scene.raycastScreen(x, y, hit)` find the nearest object a ray or the mouse points at,
+  against hitboxes or, when asked, against a model's triangles. The result goes into a `FlixelRaycastHit` you reuse.
 
 ```java
 public class PlayState extends FlixelState {
@@ -89,6 +97,47 @@ public class PlayState extends FlixelState {
 }
 ```
 
+A ball that falls onto a floor and bounces, and picking objects with the mouse:
+
+```java
+public class BounceState extends FlixelState {
+
+  private final FlixelRaycastHit hit = new FlixelRaycastHit(); // Reused, so picking creates no garbage.
+  private FlixelScene3d scene;
+  private FlixelModel ball;
+  private FlixelModel floor;
+
+  @Override
+  public void create() {
+    scene = new FlixelScene3d();
+    scene.getCamera().setPosition(0f, 3f, 8f).lookAt(0f, 1f, 0f);
+
+    floor = new FlixelModel(FlixelMesh.box(10f, 1f, 10f), FlixelMaterial.lit(FlixelColor.GRAY), 0f, -0.5f, 0f)
+        .setImmovable(true); // Its hitbox comes from its mesh.
+    ball = new FlixelModel(FlixelMesh.sphere(0.5f), FlixelMaterial.lit(FlixelColor.RED), 0f, 4f, 0f)
+        .setElasticity(0.7f); // Bounces back with 70% of its speed.
+    ball.setAcceleration(0f, -9.81f, 0f); // Gravity is just an acceleration, like in 2D.
+    scene.add(floor);
+    scene.add(ball);
+    add(scene);
+  }
+
+  @Override
+  public void update(float elapsed) {
+    super.update(elapsed); // Moves the ball first.
+    FlixelPhysics3d.collide(ball, floor); // Then stops it at the floor and bounces it.
+    if (ball.justTouched(FlixelDirectionFlags3d.FLOOR)) {
+      // Play a bounce sound.
+    }
+    if (Flixel.mouse.justPressed(FlixelMouseButton.LEFT)
+        && scene.raycastScreen(Flixel.mouse.getWorldX(), Flixel.mouse.getWorldY(), null, true, hit)
+        && hit.getObject() == ball) {
+      ball.setVelocityY(6f); // Clicking the ball kicks it up. The hit is precise: the sphere, not its box.
+    }
+  }
+}
+```
+
 ## Planned features
 
 The work is split into a shared foundation and two tracks built on top of it.
@@ -99,7 +148,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 - Transforms, the 3D scene, and a 3D camera (done)
 - Meshes and static glTF model loading (done)
 - Basic materials and depth testing, frustum culling, and sorting for transparent objects (done)
-- Arcade physics: velocity, drag, box overlap, and raycasts
+- Arcade physics: velocity, drag, box overlap and collide, and raycasts (done)
 
 **Stylized track**
 
