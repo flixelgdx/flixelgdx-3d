@@ -15,6 +15,8 @@
  *       when asking whether it can be seen.</li>
  *   <li>{@link org.flixelgdx.g3d.math.FlixelFrustum FlixelFrustum}: the six planes around what a camera sees, used
  *       to skip objects that are out of view.</li>
+ *   <li>{@link org.flixelgdx.g3d.math.FlixelRay FlixelRay}: a starting point and a direction, with ray against box,
+ *       sphere and triangle tests for picking and line of sight.</li>
  * </ul>
  *
  * <p>3D space is y-up and right-handed, and 1 unit is 1 meter, which matches glTF. Methods that take angles in
