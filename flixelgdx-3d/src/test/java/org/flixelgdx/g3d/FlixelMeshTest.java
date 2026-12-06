@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -225,5 +226,100 @@ class FlixelMeshTest {
     assertEquals(maxX, mesh.getBounds().getMaxX(), EPSILON);
     assertEquals(maxY, mesh.getBounds().getMaxY(), EPSILON);
     assertEquals(maxZ, mesh.getBounds().getMaxZ(), EPSILON);
+  }
+
+  private static void assertTangentsLieOnTheSurface(FlixelMesh mesh) {
+    float[] t = mesh.getTangents();
+    for (int v = 0; v < mesh.getVertexCount(); v++) {
+      int at = v * FlixelMesh.FLOATS_PER_TANGENT;
+      float length = (float) Math.sqrt(t[at] * t[at] + t[at + 1] * t[at + 1] + t[at + 2] * t[at + 2]);
+      assertEquals(1f, length, 1e-4f, "tangent " + v + " is normalized");
+      float dot = t[at] * component(mesh, v, 3) + t[at + 1] * component(mesh, v, 4) + t[at + 2] * component(mesh, v, 5);
+      assertEquals(0f, dot, 1e-4f, "tangent " + v + " is at right angles to the normal");
+      assertEquals(1f, Math.abs(t[at + 3]), 0f, "the handedness is a sign");
+    }
+  }
+
+  @Test
+  void aPlaneGetsTangentsAlongXWithAnUprightTexture() {
+    FlixelMesh plane = FlixelMesh.plane(2f, 2f, 2, 2);
+    assertFalse(plane.hasTangents());
+    assertNull(plane.getTangents());
+    assertSame(plane, plane.generateTangents());
+    assertTrue(plane.hasTangents());
+    float[] first = plane.getTangents();
+    plane.generateTangents();
+    assertSame(first, plane.getTangents(), "existing tangents are kept");
+    assertTangentsLieOnTheSurface(plane);
+    for (int v = 0; v < plane.getVertexCount(); v++) {
+      int at = v * FlixelMesh.FLOATS_PER_TANGENT;
+      assertEquals(1f, first[at], EPSILON);
+      assertEquals(0f, first[at + 1], EPSILON);
+      assertEquals(0f, first[at + 2], EPSILON);
+      assertEquals(1f, first[at + 3], 0f);
+    }
+  }
+
+  @Test
+  void everyBoxFaceGetsItsRightAxisAsTheTangent() {
+    FlixelMesh box = FlixelMesh.box(1f, 2f, 3f).generateTangents();
+    assertTangentsLieOnTheSurface(box);
+    float[] t = box.getTangents();
+    // The right axis of each face as seen from outside: +x gives -z, -x gives +z, +y and -y give +x, +z gives +x and
+    // -z gives -x.
+    float[][] right = { { 0f, 0f, -1f }, { 0f, 0f, 1f }, { 1f, 0f, 0f }, { 1f, 0f, 0f }, { 1f, 0f, 0f },
+        { -1f, 0f, 0f } };
+    for (int v = 0; v < box.getVertexCount(); v++) {
+      int at = v * FlixelMesh.FLOATS_PER_TANGENT;
+      float[] expected = right[v / 4];
+      assertEquals(expected[0], t[at], EPSILON, "vertex " + v);
+      assertEquals(expected[1], t[at + 1], EPSILON, "vertex " + v);
+      assertEquals(expected[2], t[at + 2], EPSILON, "vertex " + v);
+      assertEquals(1f, t[at + 3], 0f, "the texture is upright on every face");
+      // cross(normal, tangent) is the face's up axis, toward the top of the image.
+      float nx = component(box, v, 3);
+      float ny = component(box, v, 4);
+      float nz = component(box, v, 5);
+      float upY = nz * t[at] - nx * t[at + 2];
+      assertEquals(v / 4 == 2 || v / 4 == 3 ? 0f : 1f, upY, EPSILON, "vertex " + v);
+    }
+  }
+
+  @Test
+  void aMirroredTextureGetsANegativeHandednessAndMissingCoordinatesStillGiveATangent() {
+    float[] vertices = {
+        0f, 0f, 0f, 0f, 0f, 1f, 1f, 1f,
+        1f, 0f, 0f, 0f, 0f, 1f, 0f, 1f,
+        1f, 1f, 0f, 0f, 0f, 1f, 0f, 0f,
+        0f, 1f, 0f, 0f, 0f, 1f, 1f, 0f,
+    };
+    int[] indices = { 0, 1, 2, 0, 2, 3 };
+    float[] mirrored = FlixelMesh.computeTangents(vertices, indices);
+    assertEquals(-1f, mirrored[0], EPSILON, "u grows toward -x");
+    assertEquals(-1f, mirrored[3], 0f);
+
+    float[] flat = vertices.clone();
+    for (int v = 0; v < 4; v++) {
+      flat[v * FlixelMesh.FLOATS_PER_VERTEX + 6] = 0f;
+      flat[v * FlixelMesh.FLOATS_PER_VERTEX + 7] = 0f;
+    }
+    FlixelMesh mesh = new FlixelMesh(flat, indices, FlixelMesh.computeTangents(flat, indices));
+    assertTangentsLieOnTheSurface(mesh);
+    float[] side = {
+        0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+        0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f,
+        0f, 0f, 1f, 1f, 0f, 0f, 0f, 0f,
+    };
+    FlixelMesh facingX = new FlixelMesh(side, new int[] { 0, 1, 2 }).generateTangents();
+    assertTangentsLieOnTheSurface(facingX);
+  }
+
+  @Test
+  void tangentsMustMatchTheVertexCount() {
+    float[] vertices = new float[3 * FlixelMesh.FLOATS_PER_VERTEX];
+    int[] indices = { 0, 1, 2 };
+    assertThrows(IllegalArgumentException.class, () -> new FlixelMesh(vertices, indices, new float[8]));
+    FlixelMesh mesh = new FlixelMesh(vertices, indices, new float[12]);
+    assertTrue(mesh.hasTangents());
   }
 }

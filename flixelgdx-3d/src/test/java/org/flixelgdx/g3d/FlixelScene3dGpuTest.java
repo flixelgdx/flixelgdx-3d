@@ -321,6 +321,45 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void meshesWithTangentsDrawWithEveryKindOfShaderAndAnOutlineWithoutValidationErrors() {
+    FlixelMesh plain = FlixelMesh.box(1f);
+    FlixelMesh tangents = FlixelMesh.box(1f).generateTangents();
+    FlixelShader3d wave = new FlixelShader3d(TestShaders.WAVE, "wave");
+    FlixelMaterial[] materials = {
+        FlixelMaterial.unlit(FlixelColor.RED),
+        FlixelMaterial.lit(FlixelColor.WHITE).setOutline(FlixelColor.BLACK, 0.05f),
+        FlixelMaterial.toon(FlixelColor.GREEN),
+        new FlixelMaterial(wave),
+    };
+    for (FlixelMaterial material : materials) {
+      scene.add(new FlixelModel(plain, material));
+      scene.add(new FlixelModel(tangents, material).setScale(-1f, 1f, 1f));
+    }
+    assertFrameIsValid();
+    assertTrue(tangents.isUploaded());
+    assertNotNull(tangents.getTangentBuffer());
+    assertNull(plain.getTangentBuffer());
+    assertTrue(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(FlixelShader3d.unlit(),
+        FlixelRenderer3d.LAYOUT_TANGENT, FlixelRenderer3d.CULL_BACK, true, FlixelMaterial.AlphaMode.OPAQUE)));
+    assertTrue(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(FlixelShader3d.unlit(),
+        FlixelRenderer3d.LAYOUT_PLAIN, FlixelRenderer3d.CULL_BACK, false, FlixelMaterial.AlphaMode.OPAQUE)));
+
+    FlixelMesh late = FlixelMesh.sphere(0.5f, 8, 4);
+    scene.add(new FlixelModel(late, materials[1]));
+    assertFrameIsValid();
+    late.generateTangents();
+    assertFrameIsValid();
+    assertNotNull(late.getTangentBuffer(), "tangents added after the first upload are uploaded too");
+    for (FlixelMaterial material : materials) {
+      material.destroy();
+    }
+    plain.destroy();
+    tangents.destroy();
+    late.destroy();
+    wave.destroy();
+  }
+
+  @Test
   void pipelinesAreBuiltOnceAndReusedEveryFrame() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);

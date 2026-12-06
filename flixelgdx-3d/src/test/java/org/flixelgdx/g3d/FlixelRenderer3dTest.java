@@ -292,6 +292,17 @@ class FlixelRenderer3dTest {
   }
 
   @Test
+  void theVertexLayoutIsPartOfThePipelineKey() {
+    FlixelShader3d shader = FlixelShader3d.lit();
+    long plain = FlixelRenderer3d.pipelineKey(shader, FlixelRenderer3d.LAYOUT_PLAIN, FlixelRenderer3d.CULL_BACK,
+        false, FlixelMaterial.AlphaMode.OPAQUE);
+    assertEquals(FlixelRenderer3d.pipelineKey(shader, FlixelRenderer3d.CULL_BACK, false,
+        FlixelMaterial.AlphaMode.OPAQUE), plain);
+    assertNotEquals(plain, FlixelRenderer3d.pipelineKey(shader, FlixelRenderer3d.LAYOUT_TANGENT,
+        FlixelRenderer3d.CULL_BACK, false, FlixelMaterial.AlphaMode.OPAQUE));
+  }
+
+  @Test
   void upToEightLightsAreSentInTheOrderTheyWereAdded() {
     FlixelRenderer3d renderer = new FlixelRenderer3d();
     FlixelArray<FlixelLight> lights = new FlixelArray<>(FlixelLight[]::new);

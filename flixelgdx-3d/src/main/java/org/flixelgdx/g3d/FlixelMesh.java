@@ -25,6 +25,7 @@ package org.flixelgdx.g3d;
 
 import org.flixelgdx.g3d.math.FlixelBox3;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import io.github.stringdotjar.jwebgpu.GpuBuffer;
 import io.github.stringdotjar.jwebgpu.GpuBufferDescriptor;
@@ -59,6 +60,21 @@ import java.util.Objects;
  * counterclockwise when seen from the side the surface faces, which is the side that is drawn unless the material
  * is double-sided.
  *
+ * <h2>Tangents</h2>
+ *
+ * <p>A normal map bends the light on a surface without adding vertices, like the bumps painted into the bark of a
+ * tree. Its colors are directions measured along the surface, so the shader needs to
+ * know which way the texture's right ({@code u}) runs on the surface at each vertex: that is the <em>tangent</em>. A
+ * mesh may carry one tangent per vertex, {@value #FLOATS_PER_TANGENT} floats each: the direction x, y, z (at right
+ * angles to the normal, in the direction {@code u} grows), and a sign w of 1 or -1 that says which way the texture's
+ * up runs ({@code bitangent = cross(normal, tangent.xyz) * w}, pointing toward the top of the image).
+ *
+ * <p>Tangents are optional. A mesh without them keeps the plain {@value #FLOATS_PER_VERTEX}-float layout and costs
+ * no extra memory; a shader then has to work the tangent out per pixel from screen-space derivatives,
+ * which needs nothing stored but is less exact. {@link #generateTangents()} computes them once from the positions,
+ * normals and texture coordinates. They are kept in their own array and GPU buffer, next to the vertices, so meshes without normal maps
+ * never pay for them.
+ *
  * <h2>Bounds</h2>
  *
  * <p>When a mesh is created it measures the box around its vertices once ({@link #getBounds()}). The renderer moves
@@ -77,6 +93,9 @@ public class FlixelMesh {
   /** The number of floats in one vertex: a position (3), a normal (3) and a texture coordinate (2). */
   public static final int FLOATS_PER_VERTEX = 8;
 
+  /** The number of floats in one tangent: a direction (3) and the handedness sign (1). */
+  public static final int FLOATS_PER_TANGENT = 4;
+
   private static final int DEFAULT_SPHERE_SEGMENTS = 32;
   private static final int DEFAULT_SPHERE_RINGS = 16;
 
@@ -94,8 +113,11 @@ public class FlixelMesh {
   private final int[] indices;
   private final FlixelBox3 bounds = new FlixelBox3();
   private final int vertexCount;
+  private float @Nullable [] tangents;
   private GpuBuffer vertexBuffer;
   private GpuBuffer indexBuffer;
+  @Nullable
+  private GpuBuffer tangentBuffer;
   private int generation;
 
   private boolean destroyed;
@@ -112,6 +134,24 @@ public class FlixelMesh {
    *     a whole number of triangles, or an index points past the last vertex.
    */
   public FlixelMesh(float @NotNull [] vertices, int @NotNull [] indices) {
+    this(vertices, indices, null);
+  }
+
+  /**
+   * Creates a mesh from vertex, index and tangent data.
+   *
+   * <p>The arrays are kept, not copied, so do not change them after the mesh was drawn for the first time: the GPU
+   * would keep showing the old data.
+   *
+   * @param vertices The vertices, {@value #FLOATS_PER_VERTEX} floats each, in the order described above.
+   * @param indices The triangles, three vertex indices each.
+   * @param tangents One tangent per vertex, {@value #FLOATS_PER_TANGENT} floats each (see the class description), or
+   *     {@code null} for none.
+   * @throws IllegalArgumentException If {@code vertices} is not a whole number of vertices, {@code indices} is not
+   *     a whole number of triangles, an index points past the last vertex, or {@code tangents} does not hold one
+   *     tangent per vertex.
+   */
+  public FlixelMesh(float @NotNull [] vertices, int @NotNull [] indices, float @Nullable [] tangents) {
     Objects.requireNonNull(vertices, "The vertices cannot be null.");
     Objects.requireNonNull(indices, "The indices cannot be null.");
     if (vertices.length % FLOATS_PER_VERTEX != 0) {
@@ -128,8 +168,13 @@ public class FlixelMesh {
         throw new IllegalArgumentException("The index " + index + " points outside the " + count + " vertices.");
       }
     }
+    if (tangents != null && tangents.length != count * FLOATS_PER_TANGENT) {
+      throw new IllegalArgumentException("The tangent array has " + tangents.length + " floats, but " + count
+          + " vertices need " + count * FLOATS_PER_TANGENT + ".");
+    }
     this.vertices = vertices;
     this.indices = indices;
+    this.tangents = tangents;
     this.vertexCount = count;
     for (int v = 0; v < vertices.length; v += FLOATS_PER_VERTEX) {
       bounds.extend(vertices[v], vertices[v + 1], vertices[v + 2]);
@@ -324,6 +369,172 @@ public class FlixelMesh {
   }
 
   /**
+   * Computes one tangent per vertex from the positions, normals and texture coordinates of a mesh's data.
+   *
+   * <p>It follows the idea of MikkTSpace, the method most modeling tools bake normal maps with: every triangle works
+   * out the directions in which {@code u} and {@code v} grow across it, each vertex adds those of its triangles up,
+   * weighted by the angle the triangle makes at that corner, and the sum is turned to lie flat on the surface (at
+   * right angles to the vertex normal) and normalized. The sign w is 1 when the texture's up runs along
+   * {@code cross(normal, tangent)}, as it does for a texture that is not mirrored, and -1 otherwise. Unlike the full
+   * MikkTSpace, vertices are never split, so at a seam where a mirrored half of a texture meets the other half the
+   * result can differ a little from a baked map. A vertex whose triangles have no usable texture coordinates gets any
+   * direction at right angles to its normal, so it is never broken.
+   *
+   * <pre>{@code
+   * // 4 vertices of a quad facing +z, with the texture upright: every tangent is (1, 0, 0, 1).
+   * float[] tangents = FlixelMesh.computeTangents(vertices, indices);
+   * }</pre>
+   *
+   * @param vertices The vertices, {@value #FLOATS_PER_VERTEX} floats each.
+   * @param indices The triangles, three vertex indices each.
+   * @return A new array with {@value #FLOATS_PER_TANGENT} floats per vertex.
+   */
+  public static float @NotNull [] computeTangents(float @NotNull [] vertices, int @NotNull [] indices) {
+    int count = vertices.length / FLOATS_PER_VERTEX;
+    float[] sumT = new float[count * 3];
+    float[] sumB = new float[count * 3];
+    for (int t = 0; t + 2 < indices.length; t += 3) {
+      int a = indices[t];
+      int b = indices[t + 1];
+      int c = indices[t + 2];
+      int pa = a * FLOATS_PER_VERTEX;
+      int pb = b * FLOATS_PER_VERTEX;
+      int pc = c * FLOATS_PER_VERTEX;
+      float e1x = vertices[pb] - vertices[pa];
+      float e1y = vertices[pb + 1] - vertices[pa + 1];
+      float e1z = vertices[pb + 2] - vertices[pa + 2];
+      float e2x = vertices[pc] - vertices[pa];
+      float e2y = vertices[pc + 1] - vertices[pa + 1];
+      float e2z = vertices[pc + 2] - vertices[pa + 2];
+      float du1 = vertices[pb + 6] - vertices[pa + 6];
+      float dv1 = vertices[pb + 7] - vertices[pa + 7];
+      float du2 = vertices[pc + 6] - vertices[pa + 6];
+      float dv2 = vertices[pc + 7] - vertices[pa + 7];
+      float det = du1 * dv2 - du2 * dv1;
+      if (!(Math.abs(det) > 1e-12f)) {
+        continue;
+      }
+      float r = 1f / det;
+      // The directions in which u and v grow across the triangle (dP/du and dP/dv), normalized.
+      float tx = (e1x * dv2 - e2x * dv1) * r;
+      float ty = (e1y * dv2 - e2y * dv1) * r;
+      float tz = (e1z * dv2 - e2z * dv1) * r;
+      float bx = (e2x * du1 - e1x * du2) * r;
+      float by = (e2y * du1 - e1y * du2) * r;
+      float bz = (e2z * du1 - e1z * du2) * r;
+      float tl = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
+      float bl = (float) Math.sqrt(bx * bx + by * by + bz * bz);
+      if (!(tl > 0f) || !(bl > 0f)) {
+        continue;
+      }
+      tx /= tl;
+      ty /= tl;
+      tz /= tl;
+      bx /= bl;
+      by /= bl;
+      bz /= bl;
+      addCorner(sumT, sumB, a, angle(vertices, pa, pb, pc), tx, ty, tz, bx, by, bz);
+      addCorner(sumT, sumB, b, angle(vertices, pb, pc, pa), tx, ty, tz, bx, by, bz);
+      addCorner(sumT, sumB, c, angle(vertices, pc, pa, pb), tx, ty, tz, bx, by, bz);
+    }
+    float[] out = new float[count * FLOATS_PER_TANGENT];
+    for (int v = 0; v < count; v++) {
+      int p = v * FLOATS_PER_VERTEX;
+      float nx = vertices[p + 3];
+      float ny = vertices[p + 4];
+      float nz = vertices[p + 5];
+      float tx = sumT[v * 3];
+      float ty = sumT[v * 3 + 1];
+      float tz = sumT[v * 3 + 2];
+      // Gram-Schmidt: remove the part along the normal, so the tangent lies flat on the surface.
+      float along = nx * tx + ny * ty + nz * tz;
+      tx -= nx * along;
+      ty -= ny * along;
+      tz -= nz * along;
+      float length = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
+      if (!(length > 1e-6f)) {
+        // No usable texture coordinates: any direction at right angles to the normal, from the axis it is least
+        // aligned with.
+        float ax = Math.abs(nx) < 0.9f ? 1f : 0f;
+        float ay = 1f - ax;
+        tx = ay * nz;
+        ty = -ax * nz;
+        tz = ax * ny - ay * nx;
+        length = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
+        if (!(length > 0f)) {
+          tx = 1f;
+          ty = 0f;
+          tz = 0f;
+          length = 1f;
+        }
+      }
+      tx /= length;
+      ty /= length;
+      tz /= length;
+      // cross(normal, tangent) points toward the top of the image when the texture is not mirrored, which is where
+      // v shrinks, so it points away from dP/dv.
+      float cx = ny * tz - nz * ty;
+      float cy = nz * tx - nx * tz;
+      float cz = nx * ty - ny * tx;
+      float handedness = cx * sumB[v * 3] + cy * sumB[v * 3 + 1] + cz * sumB[v * 3 + 2];
+      int at = v * FLOATS_PER_TANGENT;
+      out[at] = tx;
+      out[at + 1] = ty;
+      out[at + 2] = tz;
+      out[at + 3] = handedness > 0f ? -1f : 1f;
+    }
+    return out;
+  }
+
+  /**
+   * Computes this mesh's tangents with {@link #computeTangents(float[], int[])}, if it has none yet, so normal maps
+   * drawn on it use them.
+   *
+   * <p>Call it once, when the mesh is created (it allocates the tangent array); a mesh that already has tangents keeps
+   * them. They are sent to the GPU the next time the mesh is drawn.
+   *
+   * <pre>{@code
+   * FlixelMesh wall = FlixelMesh.box(4f, 3f, 0.2f).generateTangents();
+   * }</pre>
+   *
+   * @return This mesh, for chaining.
+   */
+  public @NotNull FlixelMesh generateTangents() {
+    if (tangents == null) {
+      tangents = computeTangents(vertices, indices);
+    }
+    return this;
+  }
+
+  // Returns the angle at corner p of the triangle (p, q, r), in radians.
+  private static float angle(float[] vertices, int p, int q, int r) {
+    float ax = vertices[q] - vertices[p];
+    float ay = vertices[q + 1] - vertices[p + 1];
+    float az = vertices[q + 2] - vertices[p + 2];
+    float bx = vertices[r] - vertices[p];
+    float by = vertices[r + 1] - vertices[p + 1];
+    float bz = vertices[r + 2] - vertices[p + 2];
+    float la = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+    float lb = (float) Math.sqrt(bx * bx + by * by + bz * bz);
+    if (!(la > 0f) || !(lb > 0f)) {
+      return 0f;
+    }
+    float cos = (ax * bx + ay * by + az * bz) / (la * lb);
+    return (float) Math.acos(Math.max(-1f, Math.min(1f, cos)));
+  }
+
+  private static void addCorner(float[] sumT, float[] sumB, int vertex, float weight, float tx, float ty, float tz,
+      float bx, float by, float bz) {
+    int at = vertex * 3;
+    sumT[at] += tx * weight;
+    sumT[at + 1] += ty * weight;
+    sumT[at + 2] += tz * weight;
+    sumB[at] += bx * weight;
+    sumB[at + 1] += by * weight;
+    sumB[at + 2] += bz * weight;
+  }
+
+  /**
    * Frees the GPU copy of this mesh. A destroyed mesh is skipped when drawn, and cannot be used again.
    *
    * <p>The mesh is not destroyed when a model that uses it is destroyed, because other models may share it.
@@ -351,7 +562,7 @@ public class FlixelMesh {
       return false;
     }
     if (vertexBuffer != null && generation == deviceGeneration) {
-      return true;
+      return tangents == null || tangentBuffer != null || uploadTangents(device, queue, descriptor);
     }
     releaseBuffers();
     descriptor.reset();
@@ -371,6 +582,21 @@ public class FlixelMesh {
     queue.writeBuffer(vertexBuffer, 0L, vertices, 0, vertices.length);
     queue.writeBuffer(indexBuffer, 0L, indices, 0, indices.length);
     generation = deviceGeneration;
+    return tangents == null || uploadTangents(device, queue, descriptor);
+  }
+
+  // Uploads the tangents into their own buffer, next to the vertices.
+  private boolean uploadTangents(GpuDevice device, GpuQueue queue, GpuBufferDescriptor descriptor) {
+    float[] data = tangents;
+    descriptor.reset();
+    descriptor.label = "flixel3d mesh tangents";
+    descriptor.usage = GpuBufferUsage.VERTEX | GpuBufferUsage.COPY_DST;
+    descriptor.size = (long) data.length * 4L;
+    tangentBuffer = device.createBuffer(descriptor);
+    if (tangentBuffer == null) {
+      return false;
+    }
+    queue.writeBuffer(tangentBuffer, 0L, data, 0, data.length);
     return true;
   }
 
@@ -382,6 +608,10 @@ public class FlixelMesh {
     if (indexBuffer != null) {
       indexBuffer.release();
       indexBuffer = null;
+    }
+    if (tangentBuffer != null) {
+      tangentBuffer.release();
+      tangentBuffer = null;
     }
   }
 
@@ -397,6 +627,14 @@ public class FlixelMesh {
     return at + 6;
   }
 
+  /**
+   * Returns whether the mesh carries a tangent per vertex, for normal maps.
+   *
+   * @return {@code true} when it was created with tangents or {@link #generateTangents()} was called.
+   */
+  public boolean hasTangents() {
+    return tangents != null;
+  }
   /**
    * Returns the number of indices, three per triangle.
    *
@@ -432,6 +670,11 @@ public class FlixelMesh {
     return indexBuffer;
   }
 
+  @Nullable
+  GpuBuffer getTangentBuffer() {
+    return tangentBuffer;
+  }
+
   /**
    * Returns the vertex data. The array belongs to the mesh; read it, but do not change it.
    *
@@ -461,6 +704,16 @@ public class FlixelMesh {
   public @NotNull FlixelBox3 getBounds() {
     return bounds;
   }
+
+  /**
+   * Returns the tangent data. The array belongs to the mesh; read it, but do not change it.
+   *
+   * @return The tangents, {@value #FLOATS_PER_TANGENT} floats per vertex, or {@code null} when the mesh has none.
+   */
+  public float @Nullable [] getTangents() {
+    return tangents;
+  }
+
 
   public int getVertexCount() {
     return vertexCount;

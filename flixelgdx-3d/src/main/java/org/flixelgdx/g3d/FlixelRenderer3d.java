@@ -140,6 +140,12 @@ public final class FlixelRenderer3d {
   /** The per-draw extras: a tint (red, green, blue, alpha), then the two rows of the texture coordinate transform. */
   static final int EXTRA_FLOATS = 10;
 
+  /** The vertex layout of a plain mesh: one interleaved buffer of position, normal and texture coordinate. */
+  static final int LAYOUT_PLAIN = 0;
+
+  /** The vertex layout of a mesh with tangents: the plain buffer, and a second buffer with one tangent per vertex. */
+  static final int LAYOUT_TANGENT = 1;
+
   /** Culls back faces, the usual case: only the outside of a closed mesh is drawn. */
   static final int CULL_BACK = 0;
 
@@ -162,6 +168,7 @@ public final class FlixelRenderer3d {
   private static final int RESOLUTION_START = FlixelWgsl3d.RESOLUTION_OFFSET / 4;
   private static final int OUTLINE_START = FlixelWgsl3d.OUTLINE_OFFSET / 4;
   private static final int CULL_MODES = 3;
+  private static final int LAYOUTS = 2;
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int LIGHT_POINT = 1;
   private static final int LIGHT_SPOT = 2;
@@ -206,6 +213,7 @@ public final class FlixelRenderer3d {
   private final GpuBlendState blendState = new GpuBlendState();
   private final GpuDepthStencilState depthState = new GpuDepthStencilState();
   private final GpuVertexBufferLayout vertexLayout = new GpuVertexBufferLayout(3);
+  private final GpuVertexBufferLayout tangentLayout = new GpuVertexBufferLayout(1);
   private final GpuRenderPassDescriptor passDescriptor = new GpuRenderPassDescriptor(1);
   private final GpuRenderPassDepthStencilAttachment depthAttachment = new GpuRenderPassDepthStencilAttachment();
 
@@ -263,11 +271,15 @@ public final class FlixelRenderer3d {
     setAttribute(vertexLayout.attributes[0], GpuVertexFormat.FLOAT32X3, 0L, 0);
     setAttribute(vertexLayout.attributes[1], GpuVertexFormat.FLOAT32X3, 12L, 1);
     setAttribute(vertexLayout.attributes[2], GpuVertexFormat.FLOAT32X2, 24L, 2);
+    tangentLayout.arrayStride = FlixelWgsl3d.TANGENT_STRIDE;
+    tangentLayout.stepMode = GpuVertexStepMode.VERTEX;
+    tangentLayout.attributeCount = 1;
+    setAttribute(tangentLayout.attributes[0], GpuVertexFormat.FLOAT32X4, 0L, FlixelWgsl3d.TANGENT_LOCATION);
     depthState.format = DEPTH_FORMAT;
     depthState.depthWriteEnabled = GpuOptionalBool.TRUE;
     depthState.depthCompare = GpuCompareFunction.LESS;
     pipelineDescriptor.vertex.bufferCount = 1;
-    pipelineDescriptor.vertex.buffers[0] = vertexLayout;
+    pipelineDescriptor.vertex.buffers = new GpuVertexBufferLayout[] { vertexLayout, tangentLayout };
     pipelineDescriptor.primitive.topology = GpuPrimitiveTopology.TRIANGLE_LIST;
     pipelineDescriptor.primitive.frontFace = GpuFrontFace.CCW;
     pipelineDescriptor.depthStencil = depthState;
@@ -423,7 +435,8 @@ public final class FlixelRenderer3d {
       return false;
     }
     int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
-    GpuRenderPipeline pipeline = getPipeline(shader, cull, mirrored, material.getAlphaMode());
+    int layout = mesh.hasTangents() ? LAYOUT_TANGENT : LAYOUT_PLAIN;
+    GpuRenderPipeline pipeline = getPipeline(shader, layout, cull, mirrored, material.getAlphaMode());
     GpuBindGroup group = pipeline != null ? prepareMaterial(material, shader) : null;
     if (group == null) {
       return false;
@@ -449,6 +462,10 @@ public final class FlixelRenderer3d {
     GpuBuffer vertices = mesh.getVertexBuffer();
     GpuBuffer indices = mesh.getIndexBuffer();
     pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
+    if (layout == LAYOUT_TANGENT) {
+      GpuBuffer tangents = mesh.getTangentBuffer();
+      pass.setVertexBuffer(1, tangents, 0L, tangents.getSize());
+    }
     pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
     pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
     frameDraws++;
@@ -466,7 +483,8 @@ public final class FlixelRenderer3d {
     if (!hull.isValid() || !prepareShader(hull)) {
       return;
     }
-    GpuRenderPipeline pipeline = getPipeline(hull, CULL_FRONT, mirrored, material.getAlphaMode());
+    int layout = mesh.hasTangents() ? LAYOUT_TANGENT : LAYOUT_PLAIN;
+    GpuRenderPipeline pipeline = getPipeline(hull, layout, CULL_FRONT, mirrored, material.getAlphaMode());
     if (pipeline == null) {
       return;
     }
@@ -709,12 +727,14 @@ public final class FlixelRenderer3d {
    * @param shader The shader that is going away.
    */
   void forget(@NotNull FlixelShader3d shader) {
-    for (FlixelMaterial.AlphaMode mode : ALPHA_MODES) {
-      for (int cull = 0; cull < CULL_MODES; cull++) {
-        for (int mirrored = 0; mirrored < 2; mirrored++) {
-          GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, cull, mirrored == 1, mode));
-          if (removed != null) {
-            removed.release();
+    for (int layout = 0; layout < LAYOUTS; layout++) {
+      for (FlixelMaterial.AlphaMode mode : ALPHA_MODES) {
+        for (int cull = 0; cull < CULL_MODES; cull++) {
+          for (int mirrored = 0; mirrored < 2; mirrored++) {
+            GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, layout, cull, mirrored == 1, mode));
+            if (removed != null) {
+              removed.release();
+            }
           }
         }
       }
@@ -886,7 +906,7 @@ public final class FlixelRenderer3d {
     shader.pipelineLayout = device.createPipelineLayout(pipelineLayoutDescriptor);
     shader.generation = generation;
     builtShaders.add(shader);
-    GpuRenderPipeline first = getPipeline(shader, CULL_BACK, false, FlixelMaterial.AlphaMode.OPAQUE);
+    GpuRenderPipeline first = getPipeline(shader, LAYOUT_PLAIN, CULL_BACK, false, FlixelMaterial.AlphaMode.OPAQUE);
     device.popErrorScope(GpuCallbackMode.ALLOW_SPONTANEOUS, (status, type, message) -> {
       if (status == GpuPopErrorScopeStatus.SUCCESS && type != null && type != GpuErrorType.NO_ERROR) {
         shader.fail("the GPU rejected it: " + message);
@@ -896,9 +916,9 @@ public final class FlixelRenderer3d {
   }
 
   @Nullable
-  private GpuRenderPipeline getPipeline(FlixelShader3d shader, int cull, boolean mirrored,
+  private GpuRenderPipeline getPipeline(FlixelShader3d shader, int layout, int cull, boolean mirrored,
       FlixelMaterial.AlphaMode mode) {
-    long key = pipelineKey(shader, cull, mirrored, mode);
+    long key = pipelineKey(shader, layout, cull, mirrored, mode);
     GpuRenderPipeline found = pipelines.get(key);
     if (found != null) {
       return found;
@@ -911,7 +931,13 @@ public final class FlixelRenderer3d {
     pipelineDescriptor.label = shader.getLabel();
     pipelineDescriptor.layout = shader.pipelineLayout;
     pipelineDescriptor.vertex.module = shader.module;
-    pipelineDescriptor.vertex.entryPoint = shader.getVertexEntry();
+    String entry = shader.getVertexEntry();
+    boolean tangents = layout == LAYOUT_TANGENT;
+    // A shader without its own vs_main gets the default entry point that also reads the tangent; a custom vs_main
+    // ignores the second buffer.
+    pipelineDescriptor.vertex.entryPoint = tangents && FlixelWgsl3d.DEFAULT_VERTEX_ENTRY.equals(entry)
+        ? FlixelWgsl3d.TANGENT_VERTEX_ENTRY : entry;
+    pipelineDescriptor.vertex.bufferCount = tangents ? 2 : 1;
     pipelineDescriptor.primitive.cullMode = cullMode(cull);
     pipelineDescriptor.primitive.frontFace = mirrored ? GpuFrontFace.CW : GpuFrontFace.CCW;
     boolean blend = mode == FlixelMaterial.AlphaMode.BLEND;
@@ -967,9 +993,18 @@ public final class FlixelRenderer3d {
    * the alpha mode (which decides the blend state and the depth write), each in its own bits.
    */
   static long pipelineKey(FlixelShader3d shader, int cull, boolean mirrored, FlixelMaterial.AlphaMode mode) {
+    return pipelineKey(shader, LAYOUT_PLAIN, cull, mirrored, mode);
+  }
+
+  /**
+   * Builds the number a pipeline is cached under, like
+   * {@link #pipelineKey(FlixelShader3d, int, boolean, FlixelMaterial.AlphaMode)}, for a vertex layout:
+   * {@link #LAYOUT_PLAIN} or {@link #LAYOUT_TANGENT}.
+   */
+  static long pipelineKey(FlixelShader3d shader, int layout, int cull, boolean mirrored,
+      FlixelMaterial.AlphaMode mode) {
     long key = shader.getId();
-    // There is one vertex layout today (id 0); its bits are kept free for the layouts of later mesh kinds.
-    key = (key << 8) | 0L;
+    key = (key << 8) | layout;
     key = (key << 8) | COLOR_FORMAT.ordinal();
     key = (key << 8) | DEPTH_FORMAT.ordinal();
     key = (key << 2) | cull;

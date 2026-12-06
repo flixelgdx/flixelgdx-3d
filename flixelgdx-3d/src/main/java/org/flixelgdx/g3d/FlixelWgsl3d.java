@@ -39,7 +39,9 @@ import java.util.Arrays;
  *
  * <ul>
  *   <li>{@code Flixel3dVertexInput} and {@code Flixel3dVertexOutput}, the structs that carry a vertex (position,
- *       normal and texture coordinate) through the pipeline.</li>
+ *       normal and texture coordinate) through the pipeline, and {@code Flixel3dTangentVertexInput}, the vertex of a
+ *       mesh that also carries tangents (in a second vertex buffer, at location 3). The output also holds the
+ *       world-space tangent, filled by {@value #TANGENT_VERTEX_ENTRY} and zero otherwise.</li>
  *   <li>Bind group 0, owned by the renderer: {@code flixelFrame} (camera matrices, camera position, ambient color,
  *       lights, fog and the size of the scene's color target), {@code flixelObject} (the model and normal matrices,
  *       the tint and texture coordinate transform of one draw, which sprites use to show one frame of a sheet, and
@@ -173,7 +175,9 @@ public final class FlixelWgsl3d {
           // by name from Java with FlixelMaterial.setUniform(...).
           //
           // A shader file must define a fragment entry point named fs_main. It may also define a vertex entry point named
-          // vs_main; when it does not, the default flixel3d_vs below is used.
+          // vs_main; when it does not, the default flixel3d_vs below is used, or flixel3d_vs_tangent for meshes that carry
+          // tangents (FlixelMesh.hasTangents()). Tangents come in a second vertex buffer at location 3, so a custom vs_main works
+          // with every mesh as long as it does not read location 3.
           //
           // fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
           // fragment entry point after the file, which calls fs_main, lowers the color to the scene's color depth with
@@ -305,6 +309,15 @@ public final class FlixelWgsl3d {
             @location(2) uv: vec2f,
           }
 
+          // One vertex of a mesh that carries tangents, for normal maps: the usual vertex, and its tangent in the object's own
+          // space, with the handedness sign in w (the bitangent is cross(normal, tangent.xyz) * tangent.w).
+          struct Flixel3dTangentVertexInput {
+            @location(0) position: vec3f,
+            @location(1) normal: vec3f,
+            @location(2) uv: vec2f,
+            @location(3) tangent: vec4f,
+          }
+
           // What the vertex stage hands to the fragment stage. Custom vertex shaders must return this struct.
           struct Flixel3dVertexOutput {
             @builtin(position) position: vec4f,
@@ -314,6 +327,9 @@ public final class FlixelWgsl3d {
             // The texture coordinate times the clip w, and the clip w, for texture mapping without perspective correction. See
             // flixel3d_texture_uv(...). Filled by flixel3d_vertex_output(...); left at zero, the usual uv is used.
             @location(3) affineUv: vec3f,
+            // The tangent in world space, with the handedness sign in w, for normal maps. Only flixel3d_vs_tangent fills it; it
+            // is zero for meshes without tangents, and shaders then work it out from screen-space derivatives.
+            @location(4) tangent: vec4f,
           }
 
           @vertex
@@ -321,6 +337,24 @@ public final class FlixelWgsl3d {
             let world = flixelObject.model * vec4f(in.position, 1.0);
             let normal = flixelObject.normal * in.normal;
             return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+          }
+
+          // The default vertex entry point for meshes that carry tangents: like flixel3d_vs, and it also turns the tangent into
+          // world space. The sign flips for a mirrored model matrix, so the bitangent still points the right way.
+          @vertex
+          fn flixel3d_vs_tangent(in: Flixel3dTangentVertexInput) -> Flixel3dVertexOutput {
+            let world = flixelObject.model * vec4f(in.position, 1.0);
+            let normal = flixelObject.normal * in.normal;
+            var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+            let tangent = (flixelObject.model * vec4f(in.tangent.xyz, 0.0)).xyz;
+            out.tangent = vec4f(tangent, select(1.0, -1.0, in.tangent.w < 0.0) * flixel3d_mirror_sign());
+            return out;
+          }
+
+          // Returns -1 when the model matrix mirrors the object (an odd number of negative scales), and 1 otherwise.
+          fn flixel3d_mirror_sign() -> f32 {
+            let m = flixelObject.model;
+            return select(1.0, -1.0, determinant(mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz)) < 0.0);
           }
 
           // Builds what a vertex hands to the fragment stage, with the scene's retro effects applied: the clip position is
@@ -333,6 +367,7 @@ public final class FlixelWgsl3d {
             out.normal = normal;
             out.uv = uv;
             out.affineUv = vec3f(uv * out.position.w, out.position.w);
+            out.tangent = vec4f(0.0);
             return out;
           }
 
@@ -533,6 +568,12 @@ public final class FlixelWgsl3d {
   /** The vertex entry point the preamble provides, used when a shader file defines no {@code vs_main}. */
   public static final String DEFAULT_VERTEX_ENTRY = "flixel3d_vs";
 
+  /**
+   * The vertex entry point the preamble provides for meshes that carry tangents ({@link FlixelMesh#hasTangents()}),
+   * used when a shader file defines no {@code vs_main}. It also hands the world-space tangent to the fragment stage.
+   */
+  public static final String TANGENT_VERTEX_ENTRY = "flixel3d_vs_tangent";
+
   /** The bind group the renderer owns (frame, object, material, texture and sampler). */
   public static final int FRAMEWORK_GROUP = 0;
 
@@ -601,6 +642,12 @@ public final class FlixelWgsl3d {
 
   /** The byte size of one mesh vertex: a {@code vec3f} position, a {@code vec3f} normal and a {@code vec2f} uv. */
   public static final int VERTEX_STRIDE = 32;
+
+  /** The byte size of one tangent in the second vertex buffer of meshes that carry tangents: a {@code vec4f}. */
+  public static final int TANGENT_STRIDE = 16;
+
+  /** The shader location of the tangent, in {@code Flixel3dTangentVertexInput}. */
+  public static final int TANGENT_LOCATION = 3;
 
   /** The name of the parameter {@value #ALPHA_FRAGMENT_ENTRY} adds when {@code fs_main} has no fragment position. */
   static final String FRAG_COORD = "flixel3d_frag_coord";
