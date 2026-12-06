@@ -25,6 +25,7 @@ package org.flixelgdx.g3d;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,5 +92,54 @@ class FlixelStyleTest {
     assertEquals(-1f, FlixelStyle.snap(-0.9f, 1f));
     assertEquals(FlixelStyle.snap(0.3f, 1f), FlixelStyle.snap(0.3f, 0f));
     assertEquals(0.5f, FlixelStyle.snap(0.45f, 4f), 1e-6f, "a 4 pixel grid only has lines at -1, -0.5, 0, 0.5 and 1");
+  }
+
+  @Test
+  void theDitherPatternIsTheClassicFourByFourBayerMatrix() {
+    int[] expected = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    assertArrayEquals(expected, FlixelStyle.BAYER);
+    boolean[] seen = new boolean[16];
+    for (int value : FlixelStyle.BAYER) {
+      seen[value] = true;
+    }
+    for (int i = 0; i < 16; i++) {
+      assertTrue(seen[i], "every threshold from 0 to 15 is used once");
+    }
+    assertEquals(0.5f / 16f, FlixelStyle.ditherThreshold(0, 0));
+    assertEquals(8.5f / 16f, FlixelStyle.ditherThreshold(1, 0));
+    assertEquals(12.5f / 16f, FlixelStyle.ditherThreshold(0, 1));
+    assertEquals(5.5f / 16f, FlixelStyle.ditherThreshold(3, 3));
+    assertEquals(FlixelStyle.ditherThreshold(1, 2), FlixelStyle.ditherThreshold(5, 6), "the pattern repeats every 4");
+    StringBuilder literal = new StringBuilder("array<f32, 16>(");
+    for (int i = 0; i < 16; i++) {
+      literal.append(i > 0 ? ", " : "").append(FlixelStyle.BAYER[i]).append(".0");
+    }
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains(literal.append(')').toString()), "the shader uses the same pattern");
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("return (pattern[y * 4u + x] + 0.5) / 16.0;"));
+  }
+
+  @Test
+  void loweringAColorRoundsWithoutDitheringAndKeepsItsAverageWithIt() {
+    assertEquals(31, FlixelStyle.levels(5));
+    assertEquals(255, FlixelStyle.levels(8));
+    assertEquals(1, FlixelStyle.levels(1));
+    assertEquals(0f, FlixelStyle.quantize(0.2f, 1f, 0.5f));
+    assertEquals(1f, FlixelStyle.quantize(0.6f, 1f, 0.5f));
+    assertEquals(10f / 31f, FlixelStyle.quantize(10.4f / 31f, 31f, 0.5f), 1e-6f);
+    assertEquals(0f, FlixelStyle.quantize(-1f, 31f, 0.97f));
+    assertEquals(1f, FlixelStyle.quantize(2f, 31f, 0.97f), "a full channel never goes past 1");
+    float value = 10.3f / 31f;
+    float sum = 0f;
+    int up = 0;
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        float lowered = FlixelStyle.quantize(value, 31f, FlixelStyle.ditherThreshold(x, y));
+        assertTrue(lowered == 10f / 31f || lowered == 11f / 31f, "only the two nearest steps are used");
+        up += lowered > value ? 1 : 0;
+        sum += lowered;
+      }
+    }
+    assertEquals(5, up, "30% of the way to the next step lifts 5 of the 16 pixels");
+    assertEquals(value, sum / 16f, 0.5f / 31f / 16f * 2f, "the pattern keeps the shade on average");
   }
 }

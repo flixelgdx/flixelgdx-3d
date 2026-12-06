@@ -1156,7 +1156,7 @@ public final class FlixelRenderer3d {
     frameData[RESOLUTION_START] = Float.floatToRawIntBits(target.getTargetWidth());
     frameData[RESOLUTION_START + 1] = Float.floatToRawIntBits(target.getTargetHeight());
     frameData[RESOLUTION_START + 2] = target.getRetroFlags();
-    frameData[RESOLUTION_START + 3] = 0;
+    frameData[RESOLUTION_START + 3] = Float.floatToRawIntBits(FlixelStyle.levels(target.getColorDepth()));
   }
 
   private static int kindOf(FlixelLight.Type type) {

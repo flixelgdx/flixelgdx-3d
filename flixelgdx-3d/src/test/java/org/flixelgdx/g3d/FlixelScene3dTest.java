@@ -272,4 +272,22 @@ class FlixelScene3dTest {
     assertEquals(0, scene.getRetroFlags());
     scene.destroy();
   }
+
+  @Test
+  void theColorDepthIsCheckedAndDitheringSetsItsBit() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    assertEquals(FlixelScene3d.FULL_COLOR_DEPTH, scene.getColorDepth());
+    assertFalse(scene.isDithering());
+    assertSame(scene, scene.setColorDepth(5).setDithering(true));
+    assertEquals(5, scene.getColorDepth());
+    assertTrue(scene.isDithering());
+    assertEquals(FlixelWgsl3d.RETRO_DITHER, scene.getRetroFlags());
+    scene.setColorDepth(1).setColorDepth(8).setDithering(false);
+    assertEquals(8, scene.getColorDepth());
+    assertEquals(0, scene.getRetroFlags());
+    assertThrows(IllegalArgumentException.class, () -> scene.setColorDepth(0));
+    assertThrows(IllegalArgumentException.class, () -> scene.setColorDepth(9));
+    assertEquals(8, scene.getColorDepth());
+    scene.destroy();
+  }
 }

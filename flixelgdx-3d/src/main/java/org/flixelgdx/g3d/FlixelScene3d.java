@@ -137,6 +137,9 @@ import java.util.function.Predicate;
  */
 public class FlixelScene3d extends FlixelObject {
 
+  /** The bits per color channel of a scene that does not lower its colors: every step of the color target. */
+  public static final int FULL_COLOR_DEPTH = 8;
+
   private long registeredFrame;
   private long lastDrawnFrame = -1L;
 
@@ -165,6 +168,7 @@ public class FlixelScene3d extends FlixelObject {
   private int resolutionWidth;
   private int resolutionHeight;
   private int drawnCount;
+  private int colorDepth = FULL_COLOR_DEPTH;
   private int culledCount;
   private float screenRayLength;
   private FogMode fogMode = FogMode.NONE;
@@ -175,6 +179,7 @@ public class FlixelScene3d extends FlixelObject {
   private boolean antialiasing;
   private boolean vertexSnapping;
   private boolean affineMapping;
+  private boolean dithering;
   private boolean registered;
   private boolean frustumCulling = true;
 
@@ -626,7 +631,8 @@ public class FlixelScene3d extends FlixelObject {
   /**
    * Returns the retro effect bits the shaders read from the frame uniform.
    *
-   * @return {@link FlixelWgsl3d#RETRO_SNAP} and {@link FlixelWgsl3d#RETRO_AFFINE}, for the effects that are on.
+   * @return {@link FlixelWgsl3d#RETRO_SNAP}, {@link FlixelWgsl3d#RETRO_AFFINE} and {@link FlixelWgsl3d#RETRO_DITHER},
+   *     for the effects that are on.
    */
   int getRetroFlags() {
     int flags = 0;
@@ -636,7 +642,36 @@ public class FlixelScene3d extends FlixelObject {
     if (affineMapping) {
       flags |= FlixelWgsl3d.RETRO_AFFINE;
     }
+    if (dithering) {
+      flags |= FlixelWgsl3d.RETRO_DITHER;
+    }
     return flags;
+  }
+
+  /**
+   * Lowers every color the scene draws to a number of bits per channel, like the 15-bit colors of early 3D consoles.
+   *
+   * <p>With 5 bits, each of red, green and blue keeps 32 steps instead of 256, so smooth gradients (lighting, fog)
+   * turn into visible bands. Turn {@link #setDithering(boolean)} on as well to break the bands into a fine pattern,
+   * as those consoles did. The color is lowered as each surface is drawn, after its lighting and fog, by the entry
+   * point the renderer adds to every shader (see {@link FlixelWgsl3d}); the background color is not changed.
+   *
+   * <pre>{@code
+   * scene.setColorDepth(5).setDithering(true); // 15-bit color, dithered.
+   * scene.setColorDepth(FlixelScene3d.FULL_COLOR_DEPTH); // Back to every step of the target.
+   * }</pre>
+   *
+   * @param bits The bits per channel, from 1 (two steps per channel) to {@value #FULL_COLOR_DEPTH} (unchanged, the
+   *     default).
+   * @return This scene, for chaining.
+   * @throws IllegalArgumentException If {@code bits} is below 1 or above {@value #FULL_COLOR_DEPTH}.
+   */
+  public @NotNull FlixelScene3d setColorDepth(int bits) {
+    if (bits < 1 || bits > FULL_COLOR_DEPTH) {
+      throw new IllegalArgumentException("A color depth needs 1 to " + FULL_COLOR_DEPTH + " bits, not " + bits + ".");
+    }
+    colorDepth = bits;
+    return this;
   }
 
   /**
@@ -928,6 +963,36 @@ public class FlixelScene3d extends FlixelObject {
   public @NotNull FlixelScene3d setAffineMapping(boolean affineMapping) {
     this.affineMapping = affineMapping;
     return this;
+  }
+
+  /**
+   * Chooses whether colors are dithered with a 4x4 ordered (Bayer) pattern as they are lowered to the color depth.
+   *
+   * <p>Without dithering, a color between two steps is rounded to the nearest one, which shows as bands. With it,
+   * neighboring pixels get different thresholds, so the in-between color becomes a fine checkered mix of the two
+   * steps that looks like the right shade from a distance. It matters most with a low {@link #setColorDepth(int)};
+   * at {@value #FULL_COLOR_DEPTH} bits the pattern is too faint to see. The pattern is laid on the pixels of the
+   * color target, so a low resolution shows it in big pixels.
+   *
+   * @param dithering {@code true} to dither.
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d setDithering(boolean dithering) {
+    this.dithering = dithering;
+    return this;
+  }
+
+  /**
+   * Returns how many bits per channel the scene keeps of every color it draws.
+   *
+   * @return The color depth, {@value #FULL_COLOR_DEPTH} (unchanged) by default.
+   */
+  public int getColorDepth() {
+    return colorDepth;
+  }
+
+  public boolean isDithering() {
+    return dithering;
   }
 
   public boolean isVertexSnapping() {

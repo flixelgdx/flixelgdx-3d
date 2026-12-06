@@ -671,9 +671,47 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void ditheringAndALowColorDepthDrawEveryKindOfShaderWithoutValidationErrors() {
+    FlixelShader3d[] shaders = {
+        FlixelShader3d.unlit(),
+        FlixelShader3d.lit(),
+        FlixelShader3d.toon(),
+        new FlixelShader3d(TestShaders.TINT, "tint"),
+        new FlixelShader3d(TestShaders.UV_ONLY, "uv only"),
+        new FlixelShader3d(TestShaders.DITHERED_STRUCT, "dithered struct"),
+        new FlixelShader3d(TestShaders.RETRO, "retro"),
+    };
+    FlixelMesh mesh = FlixelMesh.sphere(0.4f);
+    int count = 0;
+    for (FlixelShader3d shader : shaders) {
+      for (FlixelMaterial.AlphaMode mode : FlixelMaterial.AlphaMode.values()) {
+        FlixelMaterial material = new FlixelMaterial(shader).setAlphaMode(mode).setOutline(FlixelColor.BLACK, 0.02f);
+        scene.add(new FlixelModel(mesh, material, (count % 7) * 0.3f - 1f, count / 7 * 0.3f - 0.5f, 0f));
+        count++;
+      }
+    }
+    scene.setColorDepth(5).setDithering(true).setLinearFog(1f, 6f);
+    assertFrameIsValid();
+    for (FlixelShader3d shader : shaders) {
+      assertTrue(shader.isValid(), shader.getLabel());
+    }
+    assertFalse(shaders[5].handlesAlpha(), "a struct output calls flixel3d_dither(...) itself");
+    scene.setDithering(false);
+    assertFrameIsValid();
+    scene.setColorDepth(FlixelScene3d.FULL_COLOR_DEPTH).setDithering(true);
+    assertFrameIsValid();
+    for (int i = 3; i < shaders.length; i++) {
+      shaders[i].destroy();
+    }
+    mesh.destroy();
+  }
+
+  @Test
   void changingAMaterialsAlphaModeChangesItsPipeline() {
     FlixelMesh mesh = FlixelMesh.box(1f);
-    FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);
+    // A shader of its own, so pipelines that other tests built for the built-in ones do not count.
+    FlixelShader3d shader = new FlixelShader3d(TestShaders.FOGGY, "alpha modes");
+    FlixelMaterial material = new FlixelMaterial(shader);
     scene.add(new FlixelModel(mesh, material));
     renderFrame();
     int pipelines = renderer().getPipelineCount();
@@ -688,6 +726,7 @@ class FlixelScene3dGpuTest {
     assertEquals(pipelines + 2, renderer().getPipelineCount(), "going back reuses the first pipeline");
     mesh.destroy();
     material.destroy();
+    shader.destroy();
   }
 
   @Test

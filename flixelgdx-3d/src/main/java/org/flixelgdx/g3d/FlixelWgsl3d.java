@@ -52,7 +52,8 @@ import java.util.Arrays;
  *       {@code flixel3d_rim(normal, worldPosition, width)}, {@code flixel3d_to_linear(color)},
  *       {@code flixel3d_to_srgb(color)} and {@code flixel3d_apply_fog(color, worldPosition)}.</li>
  *   <li>The retro helpers {@code flixel3d_vertex_output(clip, worldPosition, normal, uv)},
- *       {@code flixel3d_snap(clip)} and {@code flixel3d_texture_uv(in)} (see below).</li>
+ *       {@code flixel3d_snap(clip)}, {@code flixel3d_texture_uv(in)}, {@code flixel3d_dither(color, fragCoord)} and
+ *       {@code flixel3d_dither_threshold(fragCoord)} (see below).</li>
  * </ul>
  *
  * <p>Your file supplies the rest. It must contain a fragment entry point named {@value #FRAGMENT_ENTRY}. It may
@@ -89,7 +90,7 @@ import java.util.Arrays;
  * <h2>Retro effects</h2>
  *
  * <p>The scene's early 3D console effects ({@link FlixelScene3d#setVertexSnapping(boolean)} and
- * {@link FlixelScene3d#setAffineMapping(boolean)}) are bits of the frame uniform, and the preamble's helpers follow
+ * {@link FlixelScene3d#setAffineMapping(boolean)}, and dithering) are bits of the frame uniform, and the preamble's helpers follow
  * them, so a custom shader opts in by calling them and the scene still turns each effect on and off:
  *
  * <ul>
@@ -97,6 +98,12 @@ import java.util.Arrays;
  *       {@code return flixel3d_vertex_output(clip, world.xyz, normal, flixel3d_uv(in.uv));}, which snaps the clip
  *       position with {@code flixel3d_snap(clip)} and fills {@code affineUv}.</li>
  *   <li>{@code fs_main} samples its texture at {@code flixel3d_texture_uv(in)} instead of {@code in.uv}.</li>
+ *   <li>The color depth and dithering ({@link FlixelScene3d#setColorDepth(int)} and
+ *       {@link FlixelScene3d#setDithering(boolean)}) need nothing: the entry point the renderer adds runs
+ *       {@code flixel3d_dither(color, fragCoord)} on what {@code fs_main} returns, after its fog, so every surface is
+ *       lowered right where it is drawn, like on the consoles it imitates. It finds the fragment position in a
+ *       {@code @builtin(position)} parameter of {@code fs_main} or a struct it takes (such as
+ *       {@code Flixel3dVertexOutput}), and adds that parameter itself when there is none.</li>
  * </ul>
  *
  * <p>Think of the preamble as a film set and the shader file as the scene being shot: the set (camera, lights,
@@ -115,14 +122,16 @@ import java.util.Arrays;
  *
  * <p>{@value #FRAGMENT_ENTRY} returns a plain color and never has to think about the material's
  * {@link FlixelMaterial.AlphaMode}. {@link #assemble(String)} turns it into a plain function and adds its own entry
- * point, {@value #ALPHA_FRAGMENT_ENTRY}, which calls it and then applies the alpha mode, read from the pipeline
+ * point, {@value #ALPHA_FRAGMENT_ENTRY}, which calls it, lowers the color to the scene's color depth with
+ * {@code flixel3d_dither(color, fragCoord)} (see below), and then applies the alpha mode, read from the pipeline
  * constant {@value #ALPHA_MODE_CONSTANT}: {@code OPAQUE} writes the color with an alpha of 1, {@code MASK} cuts out
  * pixels whose alpha is below the material's cutoff (and writes the rest with an alpha of 1), and {@code BLEND}
  * premultiplies the color by its alpha, the same way the framework's 2D renderer does before blending. A custom
  * shader therefore supports every alpha mode for free. The rewrite only replaces the {@code @fragment} and
  * {@code @location} attributes with spaces, so every line and column of the file stays where it was and error
  * messages still point at the right place. A {@value #FRAGMENT_ENTRY} that does not return a plain {@code vec4f} is
- * left alone: it is drawn opaque or blended as straight color, and cannot cut out pixels.
+ * left alone: it is drawn opaque or blended as straight color, cannot cut out pixels, and is not dithered unless it
+ * calls {@code flixel3d_dither(...)} itself.
  *
  * <h2>Two copies of the preamble</h2>
  *
@@ -163,8 +172,9 @@ public final class FlixelWgsl3d {
           // vs_main; when it does not, the default flixel3d_vs below is used.
           //
           // fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
-          // fragment entry point after the file, which calls fs_main and then keeps the color opaque, cuts out pixels below the
-          // alpha cutoff (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
+          // fragment entry point after the file, which calls fs_main, lowers the color to the scene's color depth with
+          // flixel3d_dither(...), and then keeps the color opaque, cuts out pixels below the alpha cutoff
+          // (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
           //
           // Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
           // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
@@ -183,10 +193,11 @@ public final class FlixelWgsl3d {
           const FLIXEL3D_FOG_EXPONENTIAL: u32 = 2u;
 
           // The bits of Flixel3dFrame.retroFlags, the early 3D console effects a scene turns on: vertices snapped to the pixel
-          // grid (FlixelScene3d.setVertexSnapping(...)) and textures mapped without perspective correction
-          // (FlixelScene3d.setAffineMapping(...)).
+          // grid (FlixelScene3d.setVertexSnapping(...)), textures mapped without perspective correction
+          // (FlixelScene3d.setAffineMapping(...)) and ordered dithering (FlixelScene3d.setDithering(...)).
           const FLIXEL3D_RETRO_SNAP: u32 = 1u;
           const FLIXEL3D_RETRO_AFFINE: u32 = 2u;
+          const FLIXEL3D_RETRO_DITHER: u32 = 4u;
 
           // One light of the scene.
           struct Flixel3dLight {
@@ -236,6 +247,9 @@ public final class FlixelWgsl3d {
             resolution: vec2f,
             // The retro effects the scene turns on, as FLIXEL3D_RETRO_ bits.
             retroFlags: u32,
+            // How many steps above 0 each color channel keeps: 2 to the power of the scene's color depth in bits, minus 1, such
+            // as 31.0 for 5 bits. 255.0 keeps every step of the color target.
+            colorLevels: f32,
           }
 
           // Everything that belongs to the object being drawn.
@@ -414,6 +428,34 @@ public final class FlixelWgsl3d {
             return step(1.0 - width, facing);
           }
 
+          // Returns the threshold of the 4x4 ordered (Bayer) dithering pattern at a pixel, from 1/32 to 31/32. Neighboring
+          // pixels get thresholds far apart, so a color between two steps turns into a fine, even pattern of both.
+          fn flixel3d_dither_threshold(fragCoord: vec4f) -> f32 {
+            var pattern = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+            let x = u32(fragCoord.x) % 4u;
+            let y = u32(fragCoord.y) % 4u;
+            return (pattern[y * 4u + x] + 0.5) / 16.0;
+          }
+
+          // Lowers a color (as it appears on screen) to the scene's color depth, with ordered dithering when the scene turns it
+          // on, like the 15-bit colors of early 3D consoles. fragCoord is the @builtin(position) of the fragment. Each channel
+          // keeps flixelFrame.colorLevels steps: without dithering it is rounded to the nearest step, and with dithering it
+          // moves up a step where its remainder passes the pixel's threshold. The alpha is kept, and the color is returned as
+          // it is when the scene changes neither. The renderer calls it on what every fs_main returns.
+          fn flixel3d_dither(color: vec4f, fragCoord: vec4f) -> vec4f {
+            let levels = flixelFrame.colorLevels;
+            let dither = (flixelFrame.retroFlags & FLIXEL3D_RETRO_DITHER) != 0u;
+            if ((!dither && levels >= 255.0) || levels < 1.0) {
+              return color;
+            }
+            var threshold = 0.5;
+            if (dither) {
+              threshold = flixel3d_dither_threshold(fragCoord);
+            }
+            let steps = floor(clamp(color.rgb, vec3f(0.0), vec3f(1.0)) * levels + threshold);
+            return vec4f(min(steps / levels, vec3f(1.0)), color.a);
+          }
+
           // Returns how much fog covers a point, from 0 (none) to 1 (only fog), from its distance to the camera.
           fn flixel3d_fog_amount(worldPosition: vec3f) -> f32 {
             let distance = length(worldPosition - flixelFrame.cameraPosition);
@@ -491,6 +533,15 @@ public final class FlixelWgsl3d {
    */
   public static final int RETRO_AFFINE = 2;
 
+  /**
+   * The {@code retroFlags} bit that dithers colors with a 4x4 ordered pattern, {@code FLIXEL3D_RETRO_DITHER} in the
+   * preamble.
+   */
+  public static final int RETRO_DITHER = 4;
+
+  /** The byte offset of the number of color steps per channel ({@code colorLevels}) inside the frame uniform. */
+  public static final int COLOR_LEVELS_OFFSET = 780;
+
   /** The byte offset of the outline size inside the object uniform. */
   public static final int OUTLINE_OFFSET = 160;
 
@@ -502,6 +553,9 @@ public final class FlixelWgsl3d {
 
   /** The byte size of one mesh vertex: a {@code vec3f} position, a {@code vec3f} normal and a {@code vec2f} uv. */
   public static final int VERTEX_STRIDE = 32;
+
+  /** The name of the parameter {@value #ALPHA_FRAGMENT_ENTRY} adds when {@code fs_main} has no fragment position. */
+  static final String FRAG_COORD = "flixel3d_frag_coord";
 
   private FlixelWgsl3d() {}
 
@@ -564,6 +618,11 @@ public final class FlixelWgsl3d {
     int close = -1;
     int depth = 0;
     StringBuilder names = new StringBuilder();
+    // How the entry point reads the fragment position for dithering: a @builtin(position) parameter, or the position
+    // member of a struct parameter.
+    String fragName = null;
+    String fragMember = null;
+    boolean positionNext = false;
     for (int i = open; i < t.size; i++) {
       if (t.is(i, "(")) {
         depth++;
@@ -574,14 +633,21 @@ public final class FlixelWgsl3d {
           break;
         }
       } else if (depth == 1 && t.is(i, "@")) {
+        positionNext |= isPositionBuiltin(t, i);
         int end = attributeEnd(t, i);
         blank(out, t.start(i), t.end(end));
         i = end;
       } else if (depth == 1 && t.is(i + 1, ":") && isIdentifier(t.get(i))) {
+        String name = t.get(i);
         if (names.length() > 0) {
           names.append(", ");
         }
-        names.append(t.get(i));
+        names.append(name);
+        if (fragName == null) {
+          fragMember = positionNext ? "" : positionMember(t, i + 2 < t.size ? t.get(i + 2) : "");
+          fragName = fragMember != null ? name : null;
+        }
+        positionNext = false;
       }
     }
     if (close < 0 || !t.is(close + 1, "-") || !t.is(close + 2, ">")) {
@@ -603,13 +669,24 @@ public final class FlixelWgsl3d {
       return null;
     }
     String params = source.substring(t.end(open), t.start(close));
+    String fragCoord = fragName == null ? null : fragMember.isEmpty() ? fragName : fragName + "." + fragMember;
+    if (fragCoord == null) {
+      // fs_main never sees the fragment position, so the entry point asks for it on its own.
+      String kept = params.strip();
+      if (kept.endsWith(",")) {
+        kept = kept.substring(0, kept.length() - 1);
+      }
+      params = (kept.isEmpty() ? "" : kept + ", ") + "@builtin(position) " + FRAG_COORD + ": vec4f";
+      fragCoord = FRAG_COORD;
+    }
     return new StringBuilder(out.length + 600).append(out)
         .append("\n\n// Added by FlixelGDX 3D: applies the material's alpha mode to what ").append(FRAGMENT_ENTRY)
         .append(" returns.\n")
         .append("override ").append(ALPHA_MODE_CONSTANT).append(": u32 = 0u;\n\n")
         .append("@fragment\n")
         .append("fn ").append(ALPHA_FRAGMENT_ENTRY).append('(').append(params).append(") -> @location(0) vec4f {\n")
-        .append("  let color = ").append(FRAGMENT_ENTRY).append('(').append(names).append(");\n")
+        .append("  let color = flixel3d_dither(").append(FRAGMENT_ENTRY).append('(').append(names).append("), ")
+        .append(fragCoord).append(");\n")
         .append("  if (").append(ALPHA_MODE_CONSTANT).append(" == 2u) {\n")
         .append("    return vec4f(color.rgb * color.a, color.a);\n")
         .append("  }\n")
@@ -642,6 +719,40 @@ public final class FlixelWgsl3d {
    */
   public static boolean hasFragmentEntry(@NotNull String userSource) {
     return FlixelWgsl.definesFunction(userSource, FRAGMENT_ENTRY);
+  }
+
+  // Returns whether the attribute that starts at the "@" token at index at is @builtin(position).
+  private static boolean isPositionBuiltin(Tokens t, int at) {
+    return t.is(at + 1, "builtin") && t.is(at + 2, "(") && t.is(at + 3, "position");
+  }
+
+  /**
+   * Returns the member of a struct type that holds the fragment position, or {@code null} when the type is not a
+   * struct of the file or the preamble with a {@code @builtin(position)} member.
+   */
+  @Nullable
+  private static String positionMember(Tokens t, String type) {
+    if (type.equals("Flixel3dVertexOutput")) {
+      return "position";
+    }
+    for (int i = 0; i + 2 < t.size; i++) {
+      if (!t.is(i, "struct") || !t.is(i + 1, type) || !t.is(i + 2, "{")) {
+        continue;
+      }
+      boolean position = false;
+      for (int j = i + 3; j < t.size && !t.is(j, "}"); j++) {
+        if (t.is(j, "@")) {
+          position |= isPositionBuiltin(t, j);
+          j = attributeEnd(t, j);
+        } else if (t.is(j + 1, ":") && isIdentifier(t.get(j))) {
+          if (position) {
+            return t.get(j);
+          }
+        }
+      }
+      return null;
+    }
+    return null;
   }
 
   // Returns the index of the last token of the attribute that starts at the "@" token at index at.

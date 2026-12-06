@@ -21,8 +21,9 @@
 // vs_main; when it does not, the default flixel3d_vs below is used.
 //
 // fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
-// fragment entry point after the file, which calls fs_main and then keeps the color opaque, cuts out pixels below the
-// alpha cutoff (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
+// fragment entry point after the file, which calls fs_main, lowers the color to the scene's color depth with
+// flixel3d_dither(...), and then keeps the color opaque, cuts out pixels below the alpha cutoff
+// (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
 //
 // Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
 // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
@@ -41,10 +42,11 @@ const FLIXEL3D_FOG_LINEAR: u32 = 1u;
 const FLIXEL3D_FOG_EXPONENTIAL: u32 = 2u;
 
 // The bits of Flixel3dFrame.retroFlags, the early 3D console effects a scene turns on: vertices snapped to the pixel
-// grid (FlixelScene3d.setVertexSnapping(...)) and textures mapped without perspective correction
-// (FlixelScene3d.setAffineMapping(...)).
+// grid (FlixelScene3d.setVertexSnapping(...)), textures mapped without perspective correction
+// (FlixelScene3d.setAffineMapping(...)) and ordered dithering (FlixelScene3d.setDithering(...)).
 const FLIXEL3D_RETRO_SNAP: u32 = 1u;
 const FLIXEL3D_RETRO_AFFINE: u32 = 2u;
+const FLIXEL3D_RETRO_DITHER: u32 = 4u;
 
 // One light of the scene.
 struct Flixel3dLight {
@@ -94,6 +96,9 @@ struct Flixel3dFrame {
   resolution: vec2f,
   // The retro effects the scene turns on, as FLIXEL3D_RETRO_ bits.
   retroFlags: u32,
+  // How many steps above 0 each color channel keeps: 2 to the power of the scene's color depth in bits, minus 1, such
+  // as 31.0 for 5 bits. 255.0 keeps every step of the color target.
+  colorLevels: f32,
 }
 
 // Everything that belongs to the object being drawn.
@@ -270,6 +275,34 @@ fn flixel3d_rim(normal: vec3f, worldPosition: vec3f, width: f32) -> f32 {
   let toCamera = normalize(flixelFrame.cameraPosition - worldPosition);
   let facing = 1.0 - max(dot(normalize(normal), toCamera), 0.0);
   return step(1.0 - width, facing);
+}
+
+// Returns the threshold of the 4x4 ordered (Bayer) dithering pattern at a pixel, from 1/32 to 31/32. Neighboring
+// pixels get thresholds far apart, so a color between two steps turns into a fine, even pattern of both.
+fn flixel3d_dither_threshold(fragCoord: vec4f) -> f32 {
+  var pattern = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+  let x = u32(fragCoord.x) % 4u;
+  let y = u32(fragCoord.y) % 4u;
+  return (pattern[y * 4u + x] + 0.5) / 16.0;
+}
+
+// Lowers a color (as it appears on screen) to the scene's color depth, with ordered dithering when the scene turns it
+// on, like the 15-bit colors of early 3D consoles. fragCoord is the @builtin(position) of the fragment. Each channel
+// keeps flixelFrame.colorLevels steps: without dithering it is rounded to the nearest step, and with dithering it
+// moves up a step where its remainder passes the pixel's threshold. The alpha is kept, and the color is returned as
+// it is when the scene changes neither. The renderer calls it on what every fs_main returns.
+fn flixel3d_dither(color: vec4f, fragCoord: vec4f) -> vec4f {
+  let levels = flixelFrame.colorLevels;
+  let dither = (flixelFrame.retroFlags & FLIXEL3D_RETRO_DITHER) != 0u;
+  if ((!dither && levels >= 255.0) || levels < 1.0) {
+    return color;
+  }
+  var threshold = 0.5;
+  if (dither) {
+    threshold = flixel3d_dither_threshold(fragCoord);
+  }
+  let steps = floor(clamp(color.rgb, vec3f(0.0), vec3f(1.0)) * levels + threshold);
+  return vec4f(min(steps / levels, vec3f(1.0)), color.a);
 }
 
 // Returns how much fog covers a point, from 0 (none) to 1 (only fog), from its distance to the camera.

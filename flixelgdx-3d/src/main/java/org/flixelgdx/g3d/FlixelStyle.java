@@ -31,6 +31,12 @@ package org.flixelgdx.g3d;
  */
 final class FlixelStyle {
 
+  /**
+   * The 4x4 ordered dithering (Bayer) pattern of {@code flixel3d_dither_threshold(fragCoord)}, row by row: the value at
+   * column {@code x} and row {@code y} of the screen (both modulo 4) is {@code BAYER[y * 4 + x]}.
+   */
+  static final int[] BAYER = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
   private FlixelStyle() {}
 
   /**
@@ -68,5 +74,41 @@ final class FlixelStyle {
     float pixels = Math.max(size, 1f);
     float pixel = (float) Math.floor((ndc * 0.5f + 0.5f) * pixels + 0.5f);
     return pixel / pixels * 2f - 1f;
+  }
+
+  /**
+   * Returns the dithering threshold of a pixel, like {@code flixel3d_dither_threshold(fragCoord)}.
+   *
+   * @param x The column of the pixel. Only its remainder by 4 counts.
+   * @param y The row of the pixel. Only its remainder by 4 counts.
+   * @return {@code (BAYER[y % 4 * 4 + x % 4] + 0.5) / 16}, from 1/32 to 31/32.
+   */
+  static float ditherThreshold(int x, int y) {
+    return (BAYER[(y & 3) * 4 + (x & 3)] + 0.5f) / 16f;
+  }
+
+  /**
+   * Lowers one color channel to a number of steps, like {@code flixel3d_dither(color, fragCoord)} does to each one.
+   *
+   * @param value The channel, from 0 to 1. Values outside are clamped.
+   * @param levels How many steps above 0 the channel keeps, such as 31 for 5 bits.
+   * @param threshold How far into a step the value must reach to move up to the next one: 0.5 rounds to the nearest
+   *     step, and {@link #ditherThreshold(int, int)} dithers.
+   * @return The lowered channel, a whole number of steps divided by {@code levels}.
+   */
+  static float quantize(float value, float levels, float threshold) {
+    float clamped = Math.min(Math.max(value, 0f), 1f);
+    float steps = (float) Math.floor(clamped * levels + threshold);
+    return Math.min(steps / levels, 1f);
+  }
+
+  /**
+   * Returns how many steps above 0 a color channel with a number of bits keeps.
+   *
+   * @param bits The bits per channel, from 1 to 8.
+   * @return {@code 2^bits - 1}, such as 31 for 5 bits and 255 for 8.
+   */
+  static int levels(int bits) {
+    return (1 << bits) - 1;
   }
 }

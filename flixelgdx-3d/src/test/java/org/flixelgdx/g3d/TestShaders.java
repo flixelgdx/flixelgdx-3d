@@ -99,6 +99,26 @@ final class TestShaders {
       }
       """;
 
+  static final String UV_ONLY = """
+      @fragment
+      fn fs_main(@location(2) uv: vec2f) -> @location(0) vec4f {
+        return vec4f(uv, 0.5, 1.0);
+      }
+      """;
+
+  static final String DITHERED_STRUCT = """
+      struct Out {
+        @location(0) color: vec4f,
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> Out {
+        var out: Out;
+        out.color = flixel3d_dither(flixel3d_base_color(flixel3d_texture_uv(in)), in.position);
+        return out;
+      }
+      """;
+
   static final String BROKEN = """
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {

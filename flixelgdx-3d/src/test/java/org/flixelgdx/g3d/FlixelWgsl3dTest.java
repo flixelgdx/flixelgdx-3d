@@ -177,7 +177,7 @@ class FlixelWgsl3dTest {
     assertFalse(after[4].contains("@location"));
     assertTrue(wrapped.contains("override " + FlixelWgsl3d.ALPHA_MODE_CONSTANT + ": u32 = 0u;"));
     assertTrue(wrapped.contains("fn " + FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY + "(@builtin(position) pos: vec4f,"));
-    assertTrue(wrapped.contains("let color = fs_main(pos, in);"));
+    assertTrue(wrapped.contains("let color = flixel3d_dither(fs_main(pos, in), pos);"));
     assertTrue(wrapped.contains("color.a < flixelMaterial.alphaCutoff"));
     assertTrue(wrapped.contains("discard;"));
     assertTrue(wrapped.contains("vec4f(color.rgb * color.a, color.a)"), "blending premultiplies like the 2D renderer");
@@ -265,5 +265,44 @@ class FlixelWgsl3dTest {
       assertFalse(shader.getSource().contains("flixel3d_base_color(in.uv)"), shader.getLabel());
     }
     assertTrue(FlixelShader3d.outline().getSource().contains("flixel3d_vertex_output(clip,"));
+  }
+
+  @Test
+  void theColorLevelsCloseTheFrameAndTheEntryPointDithersWhatFsMainReturns() {
+    FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
+    assertEquals(FlixelWgsl3d.COLOR_LEVELS_OFFSET, frame.getOffset(frame.find("colorLevels")));
+    assertEquals(FlixelWgsl3d.FRAME_SIZE, FlixelWgsl3d.COLOR_LEVELS_OFFSET + 4);
+    assertTrue(
+        FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_RETRO_DITHER: u32 = " + FlixelWgsl3d.RETRO_DITHER + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_dither(color: vec4f, fragCoord: vec4f) -> vec4f"));
+    String struct = FlixelWgsl3d.wrapFragment(FlixelShader3d.lit().getSource());
+    assertTrue(struct.contains("let color = flixel3d_dither(fs_main(in), in.position);"));
+  }
+
+  @Test
+  void theEntryPointFindsOrAddsTheFragmentPosition() {
+    String plain = FlixelWgsl3d.wrapFragment("""
+        @fragment
+        fn fs_main(@location(2) uv: vec2f,) -> @location(0) vec4f { return vec4f(uv, 0.0, 1.0); }
+        """);
+    assertTrue(plain.contains("(@location(2) uv: vec2f, @builtin(position) " + FlixelWgsl3d.FRAG_COORD + ": vec4f)"),
+        plain);
+    assertTrue(plain.contains("flixel3d_dither(fs_main(uv), " + FlixelWgsl3d.FRAG_COORD + ")"));
+    String empty = FlixelWgsl3d.wrapFragment("@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }");
+    assertTrue(empty.contains("(@builtin(position) " + FlixelWgsl3d.FRAG_COORD + ": vec4f)"));
+    assertTrue(empty.contains("flixel3d_dither(fs_main(), " + FlixelWgsl3d.FRAG_COORD + ")"));
+    String custom = FlixelWgsl3d.wrapFragment("""
+        struct Pixel {
+          @location(0) worldPosition: vec3f,
+          @builtin(position) @invariant where: vec4f,
+        }
+        struct Other {
+          @location(1) normal: vec3f,
+        }
+        @fragment
+        fn fs_main(other: Other, pixel: Pixel) -> @location(0) vec4f { return vec4f(pixel.worldPosition, 1.0); }
+        """);
+    assertTrue(custom.contains("flixel3d_dither(fs_main(other, pixel), pixel.where)"), custom);
+    assertFalse(custom.contains(FlixelWgsl3d.FRAG_COORD));
   }
 }
