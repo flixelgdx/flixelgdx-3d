@@ -24,6 +24,7 @@
 package org.flixelgdx.g3d;
 
 import org.flixelgdx.backend.gpu.wgsl.FlixelWgsl;
+import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -42,12 +43,13 @@ import java.util.Arrays;
  *   <li>Bind group 0, owned by the renderer: {@code flixelFrame} (camera matrices, camera position, ambient color,
  *       lights and fog), {@code flixelObject} (the model and normal matrices, and the tint and texture coordinate
  *       transform of one draw, which sprites use to show one frame of a sheet), {@code flixelMaterial} (the base
- *       color),
+ *       color, the alpha cutoff, and the toon bands and rim light of {@link FlixelMaterial#toon(FlixelColor)}),
  *       {@code flixelTexture} and {@code flixelSampler}.</li>
  *   <li>The default vertex entry point {@value #DEFAULT_VERTEX_ENTRY}, and the helpers
  *       {@code flixel3d_base_color(uv)}, {@code flixel3d_uv(uv)}, {@code flixel3d_light(normal, worldPosition)},
- *       {@code flixel3d_to_linear(color)}, {@code flixel3d_to_srgb(color)} and
- *       {@code flixel3d_apply_fog(color, worldPosition)}.</li>
+ *       {@code flixel3d_toon_light(normal, worldPosition, bands)}, {@code flixel3d_toon_band(amount, bands)},
+ *       {@code flixel3d_rim(normal, worldPosition, width)}, {@code flixel3d_to_linear(color)},
+ *       {@code flixel3d_to_srgb(color)} and {@code flixel3d_apply_fog(color, worldPosition)}.</li>
  * </ul>
  *
  * <p>Your file supplies the rest. It must contain a fragment entry point named {@value #FRAGMENT_ENTRY}. It may
@@ -56,20 +58,20 @@ import java.util.Arrays;
  * {@code @group(1) @binding(0)} and set its members by name with
  * {@link FlixelMaterial#setUniform(String, float)} and friends.
  *
- * <p>A shader that splits the light into flat bands, for a hand-drawn look, looks like this:
+ * <p>A shader that tints the toon light of its material with a color of its own looks like this:
  *
  * <pre>{@code
  * struct Params {
- *   bands: f32,
+ *   tint: vec4f,
  * }
  * @group(1) @binding(0) var<uniform> params: Params;
  *
  * @fragment
  * fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
  *   let base = flixel3d_base_color(in.uv);
- *   let light = flixel3d_light(in.normal, in.worldPosition);
- *   let stepped = floor(light * params.bands) / params.bands;
- *   return vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * stepped), base.a);
+ *   let light = flixel3d_toon_light(in.normal, in.worldPosition, flixelMaterial.bands);
+ *   let lit = flixel3d_to_linear(base.rgb) * light * flixel3d_to_linear(params.tint.rgb);
+ *   return flixel3d_apply_fog(vec4f(flixel3d_to_srgb(lit), base.a), in.worldPosition);
  * }
  * }</pre>
  *
@@ -132,7 +134,7 @@ public final class FlixelWgsl3d {
           // Bind group 0 belongs to the renderer and is bound for every draw:
           //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights and fog)
           //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint and texture transform of one draw)
-          //   binding 2: Flixel3dMaterial uniform (the material's base color and alpha cutoff)
+          //   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands and rim light)
           //   binding 3: the material's texture (a white pixel when the material has none)
           //   binding 4: the sampler (from the material's filter and wrap modes)
           //
@@ -228,6 +230,12 @@ public final class FlixelWgsl3d {
             baseColor: vec4f,
             // Pixels with a lower alpha are cut out when the material's alpha mode is MASK.
             alphaCutoff: f32,
+            // How many flat bands toon shading splits the light into. See flixel3d_toon_light(...).
+            bands: f32,
+            // How wide the toon rim light is, from 0 (none) to 1 (the whole surface). See flixel3d_rim(...).
+            rimWidth: f32,
+            // The rim light color in rgb, as it appears on screen (sRGB), and its strength in a. A strength of 0 turns it off.
+            rimColor: vec4f,
           }
 
           @group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
@@ -300,6 +308,45 @@ public final class FlixelWgsl3d {
             return total;
           }
 
+          // Splits an amount of light from 0 to 1 into flat bands, for a hand-drawn (toon) look. With 3 bands, amounts below
+          // 1/3 give 0, amounts below 2/3 give 0.5 and the rest give 1. Fewer than 2 bands give 1 everywhere.
+          fn flixel3d_toon_band(amount: f32, bands: f32) -> f32 {
+            let count = floor(bands);
+            if (count < 2.0) {
+              return 1.0;
+            }
+            let band = min(floor(clamp(amount, 0.0, 1.0) * count), count - 1.0);
+            return band / (count - 1.0);
+          }
+
+          // Returns the linear light that reaches a surface like flixel3d_light(...), with the amount of every light split into
+          // flat bands by flixel3d_toon_band(...). The ambient light is not split, so the dark side keeps its color.
+          fn flixel3d_toon_light(normal: vec3f, worldPosition: vec3f, bands: f32) -> vec3f {
+            let n = normalize(normal);
+            var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
+            let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
+            for (var i = 0u; i < count; i++) {
+              let light = flixelFrame.lights[i];
+              if (light.kind == FLIXEL3D_LIGHT_DIRECTIONAL) {
+                let amount = flixel3d_toon_band(max(dot(n, -light.direction), 0.0), bands);
+                total += flixel3d_to_linear(light.color) * light.intensity * amount;
+              }
+            }
+            return total;
+          }
+
+          // Returns 1 where a surface turns away from the camera enough to get rim light, and 0 elsewhere. The edge is hard,
+          // for a toon look: with a width of 0.3, the surface is lit where its normal points more than about 73 degrees away
+          // from the camera (the cosine of that angle is 1 - 0.3). A width of 0 or less gives no rim light.
+          fn flixel3d_rim(normal: vec3f, worldPosition: vec3f, width: f32) -> f32 {
+            if (width <= 0.0) {
+              return 0.0;
+            }
+            let toCamera = normalize(flixelFrame.cameraPosition - worldPosition);
+            let facing = 1.0 - max(dot(normalize(normal), toCamera), 0.0);
+            return step(1.0 - width, facing);
+          }
+
           // Returns how much fog covers a point, from 0 (none) to 1 (only fog), from its distance to the camera.
           fn flixel3d_fog_amount(worldPosition: vec3f) -> f32 {
             let distance = length(worldPosition - flixelFrame.cameraPosition);
@@ -354,7 +401,7 @@ public final class FlixelWgsl3d {
   public static final int OBJECT_SIZE = 160;
 
   /** The byte size of the {@code Flixel3dMaterial} uniform at binding 2 of group 0. */
-  public static final int MATERIAL_SIZE = 32;
+  public static final int MATERIAL_SIZE = 48;
 
   /** The byte size of one {@code Flixel3dLight} inside the frame uniform. */
   public static final int LIGHT_SIZE = 64;

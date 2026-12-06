@@ -152,4 +152,46 @@ class FlixelMaterialTest {
     assertThrows(NullPointerException.class, () -> material.setWrap(FlixelMaterial.TextureWrap.REPEAT, null));
     assertThrows(NullPointerException.class, () -> material.setAlphaMode(null));
   }
+
+  @Test
+  void aToonMaterialUsesTheToonShaderWithThreeBandsAndNoRim() {
+    FlixelMaterial material = FlixelMaterial.toon(FlixelColor.ORANGE);
+    assertSame(FlixelShader3d.toon(), material.getShader());
+    assertTrue(FlixelShader3d.toon().isValid());
+    assertNull(material.getUniforms(), "the toon settings live in the material uniform, not in a struct of its own");
+    assertEquals(FlixelColor.ORANGE.getRgba8888(), material.getColor().getRgba8888());
+    assertEquals(FlixelMaterial.DEFAULT_BANDS, material.getBands());
+    assertEquals(3, material.getBands());
+    assertEquals(0f, material.getRimStrength());
+    assertEquals(FlixelMaterial.DEFAULT_RIM_WIDTH, material.getRimWidth());
+    assertEquals(FlixelColor.WHITE.getRgba8888(), material.getRimColor().getRgba8888());
+  }
+
+  @Test
+  void toonSettingsCanBeChangedOnAnyMaterialAndAreChecked() {
+    FlixelColor rim = new FlixelColor(FlixelColor.CYAN);
+    FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);
+    assertSame(material, material.setBands(5).setRimLight(rim, 0.75f).setRimWidth(0.5f));
+    rim.set(FlixelColor.RED);
+    assertEquals(5, material.getBands());
+    assertEquals(0.75f, material.getRimStrength());
+    assertEquals(0.5f, material.getRimWidth());
+    assertEquals(FlixelColor.CYAN.getRgba8888(), material.getRimColor().getRgba8888(), "the rim color was copied");
+    material.setBands(1).setRimLight(FlixelColor.BLACK, 0f);
+    assertEquals(1, material.getBands());
+    assertEquals(0f, material.getRimStrength());
+    assertThrows(IllegalArgumentException.class, () -> material.setBands(0));
+    assertThrows(IllegalArgumentException.class, () -> material.setRimLight(FlixelColor.WHITE, -0.1f));
+    assertThrows(IllegalArgumentException.class, () -> material.setRimLight(FlixelColor.WHITE, Float.NaN));
+    assertThrows(IllegalArgumentException.class,
+        () -> material.setRimLight(FlixelColor.WHITE, Float.POSITIVE_INFINITY));
+    assertEquals(1, material.getBands(), "a rejected value changes nothing");
+  }
+
+  @Test
+  void destroyingTheToonShaderOnlyFreesItsGpuObjects() {
+    FlixelShader3d.toon().destroy();
+    assertFalse(FlixelShader3d.toon().isDestroyed());
+    assertTrue(FlixelShader3d.toon().isValid());
+  }
 }

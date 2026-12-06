@@ -42,14 +42,14 @@ import java.util.Objects;
  *
  * <p>A shader is the recipe, and a {@link FlixelMaterial} is one dish cooked from it: several materials can share
  * one shader and still have their own color, texture and uniform values. Most games never create a shader
- * themselves, because {@link FlixelMaterial#unlit(FlixelColor)} and {@link FlixelMaterial#lit(FlixelColor)} use
- * the two built-in ones ({@link #unlit()} and {@link #lit()}). Load your own from a file in a {@code shaders/3d/}
- * folder:
+ * themselves, because {@link FlixelMaterial#unlit(FlixelColor)}, {@link FlixelMaterial#lit(FlixelColor)} and
+ * {@link FlixelMaterial#toon(FlixelColor)} use the built-in ones ({@link #unlit()}, {@link #lit()} and
+ * {@link #toon()}). Load your own from a file in a {@code shaders/3d/} folder:
  *
  * <pre>{@code
- * FlixelShader3d toon = FlixelShader3d.load(Flixel.files.internal("shaders/3d/toon.wgsl"));
- * FlixelMaterial red = new FlixelMaterial(toon).setColor(FlixelColor.RED).setUniform("bands", 3f);
- * FlixelMaterial blue = new FlixelMaterial(toon).setColor(FlixelColor.BLUE).setUniform("bands", 5f);
+ * FlixelShader3d water = FlixelShader3d.load(Flixel.files.internal("shaders/3d/water.wgsl"));
+ * FlixelMaterial lake = new FlixelMaterial(water).setColor(FlixelColor.BLUE).setUniform("waveHeight", 0.1f);
+ * FlixelMaterial sea = new FlixelMaterial(water).setColor(FlixelColor.NAVY).setUniform("waveHeight", 0.6f);
  * }</pre>
  *
  * <p>The file follows the contract described in {@link FlixelWgsl3d}: it defines {@code fs_main}, may define
@@ -85,11 +85,29 @@ public final class FlixelShader3d {
       }
       """;
 
+  private static final String TOON_SOURCE = """
+      // The built-in toon shader: like the lit shader, but the light of every lamp is split into a few flat bands
+      // (flixelMaterial.bands), and a hard rim of light (flixelMaterial.rimColor and rimWidth) can follow the
+      // silhouette. The scene's fog is mixed in last.
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        let base = flixel3d_base_color(in.uv);
+        let light = flixel3d_toon_light(in.normal, in.worldPosition, flixelMaterial.bands);
+        let rim = flixel3d_rim(in.normal, in.worldPosition, flixelMaterial.rimWidth);
+        let glow = flixel3d_to_linear(flixelMaterial.rimColor.rgb) * flixelMaterial.rimColor.a * rim;
+        let lit = vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * light + glow), base.a);
+        return flixel3d_apply_fog(lit, in.worldPosition);
+      }
+      """;
+
   private static int nextId = 1;
   @Nullable
   private static FlixelShader3d unlit;
   @Nullable
   private static FlixelShader3d lit;
+  @Nullable
+  private static FlixelShader3d toon;
 
   @Nullable
   GpuShaderModule module;
@@ -181,6 +199,22 @@ public final class FlixelShader3d {
   }
 
   /**
+   * Returns the built-in toon shader, shared by every toon material.
+   *
+   * <p>It lights the base color times the texture like {@link #lit()}, but splits the light of every lamp into a few
+   * flat bands ({@link FlixelMaterial#setBands(int)}), like the shading of a cartoon, and can add a hard rim of light
+   * along the silhouette ({@link FlixelMaterial#setRimLight(FlixelColor, float)}).
+   *
+   * @return The shared toon shader.
+   */
+  public static @NotNull FlixelShader3d toon() {
+    if (toon == null) {
+      toon = new FlixelShader3d(TOON_SOURCE, "flixel3d toon");
+    }
+    return toon;
+  }
+
+  /**
    * Loads a shader from a WGSL file.
    *
    * <p>When the file does not exist, an error is logged and the returned shader is invalid, so materials that use
@@ -212,7 +246,7 @@ public final class FlixelShader3d {
       manager.getRenderer().forget(this);
     }
     releaseGpu();
-    if (this != unlit && this != lit) {
+    if (this != unlit && this != lit && this != toon) {
       destroyed = true;
     }
   }

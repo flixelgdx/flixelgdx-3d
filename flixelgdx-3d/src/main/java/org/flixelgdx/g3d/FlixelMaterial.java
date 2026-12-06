@@ -57,7 +57,7 @@ import java.util.Objects;
  * FlixelMaterial crate = FlixelMaterial.lit(FlixelColor.WHITE).loadTexture(Flixel.files.internal("crate.png"));
  *
  * // A custom shader from shaders/3d/, with its own uniforms set by name.
- * FlixelMaterial toon = FlixelMaterial.load(Flixel.files.internal("shaders/3d/toon.wgsl")).setUniform("bands", 3f);
+ * FlixelMaterial lake = FlixelMaterial.load(Flixel.files.internal("shaders/3d/water.wgsl")).setUniform("waveHeight", 0.1f);
  * }</pre>
  *
  * <h2>Colors and textures</h2>
@@ -69,6 +69,12 @@ import java.util.Objects;
  * repeats when texture coordinates go past its edges. {@link #setFilter(TextureFilter)} and
  * {@link #setWrap(TextureWrap, TextureWrap)} change that for this material only, without touching the texture, which
  * may be shared with sprites.
+ *
+ * <h2>Toon shading</h2>
+ *
+ * <p>{@link #toon(FlixelColor)} creates a material that lights the surface in a few flat bands, like a cartoon. Its
+ * settings ({@link #setBands(int)}, {@link #setRimLight(FlixelColor, float)} and {@link #setRimWidth(float)}) live in
+ * every material's uniform, so a custom shader can use them too (see {@link FlixelWgsl3d}).
  *
  * <h2>Transparency</h2>
  *
@@ -110,6 +116,12 @@ import java.util.Objects;
  */
 public class FlixelMaterial {
 
+  /** How many bands toon shading splits the light into by default. */
+  public static final int DEFAULT_BANDS = 3;
+
+  /** How wide the rim light of toon shading is by default, from 0 (none) to 1 (the whole surface). */
+  public static final float DEFAULT_RIM_WIDTH = 0.3f;
+
   @Nullable
   GpuBuffer materialBuffer;
   @Nullable
@@ -125,11 +137,12 @@ public class FlixelMaterial {
   @Nullable
   GpuBuffer boundRing;
   int generation;
-  final float[] uploadedValues = new float[5];
+  final float[] uploadedValues = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
 
   private final FlixelShader3d shader;
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
   private final FlixelColor emissive = new FlixelColor(FlixelColor.BLACK);
+  private final FlixelColor rimColor = new FlixelColor(FlixelColor.WHITE);
   @Nullable
   private final FlixelUniformBuffer uniforms;
   @Nullable
@@ -143,6 +156,9 @@ public class FlixelMaterial {
   private float alphaCutoff = 0.5f;
   private float metallic;
   private float roughness = 1f;
+  private int bands = DEFAULT_BANDS;
+  private float rimStrength;
+  private float rimWidth = DEFAULT_RIM_WIDTH;
 
   boolean colorUploaded;
 
@@ -184,6 +200,29 @@ public class FlixelMaterial {
    */
   public static @NotNull FlixelMaterial lit(@NotNull FlixelColor color) {
     return new FlixelMaterial(FlixelShader3d.lit()).setColor(color);
+  }
+
+  /**
+   * Creates a material with the built-in toon shader, which lights the surface in a few flat bands, like a cartoon.
+   *
+   * <p>Think of a comic book: a face is not shaded smoothly from light to dark, it gets one flat color for the lit
+   * side, one for the half-lit side and one for the shadow. The scene's lights, ambient color and fog, the texture
+   * and every alpha mode work as with {@link #lit(FlixelColor)}; only the amount of light is split into
+   * {@link #getBands()} steps ({@value #DEFAULT_BANDS} by default). A rim of light along the silhouette can be added
+   * with {@link #setRimLight(FlixelColor, float)}.
+   *
+   * <pre>{@code
+   * FlixelMaterial skin = FlixelMaterial.toon(FlixelColor.ORANGE)
+   *     .setBands(2)                              // Only lit and shadow.
+   *     .setRimLight(FlixelColor.WHITE, 0.6f);    // A soft white edge.
+   * }</pre>
+   *
+   * @param color The base color, copied into the material.
+   * @return The new material.
+   * @see FlixelShader3d#toon()
+   */
+  public static @NotNull FlixelMaterial toon(@NotNull FlixelColor color) {
+    return new FlixelMaterial(FlixelShader3d.toon()).setColor(color);
   }
 
   /**
@@ -436,6 +475,49 @@ public class FlixelMaterial {
   }
 
   /**
+   * Sets how many flat bands toon shading splits the light into.
+   *
+   * <p>The amount of light from each lamp (0 when a surface faces away, 1 when it faces the lamp head-on) is cut
+   * into this many equal parts, and each part gets one flat brightness, evenly spaced from dark to fully lit. With 3
+   * bands, a surface is either in shadow (only the ambient light), half lit, or fully lit. 1 band lights the whole
+   * surface fully, like an unlit material that still gets the light's color. The built-in toon shader uses it, and a
+   * custom shader can read it as {@code flixelMaterial.bands}; other shaders ignore it.
+   *
+   * @param bands How many bands, at least 1. {@value #DEFAULT_BANDS} by default.
+   * @return This material, for chaining.
+   * @throws IllegalArgumentException If {@code bands} is below 1.
+   */
+  public @NotNull FlixelMaterial setBands(int bands) {
+    if (bands < 1) {
+      throw new IllegalArgumentException("Toon shading needs at least 1 band, not " + bands + ".");
+    }
+    this.bands = bands;
+    return this;
+  }
+
+  /**
+   * Adds a hard rim of light along the silhouette of toon-shaded meshes, as if a lamp stood behind them.
+   *
+   * <p>The rim lights the parts of a surface that turn away from the camera (how much of it is set with
+   * {@link #setRimWidth(float)}), in a flat band like the rest of toon shading. It is added on top of the other
+   * light, so it also shows on the shadow side. The built-in toon shader uses it, and a custom shader can read it as
+   * {@code flixelMaterial.rimColor} (with the strength in its alpha) and {@code flixelMaterial.rimWidth}.
+   *
+   * @param color The rim color, as it appears on screen, copied into the material. Its alpha is not used.
+   * @param strength How strong the rim is: 0 turns it off (the default) and 1 adds the full color.
+   * @return This material, for chaining.
+   * @throws IllegalArgumentException If {@code strength} is negative or not a number.
+   */
+  public @NotNull FlixelMaterial setRimLight(@NotNull FlixelColor color, float strength) {
+    if (!(strength >= 0f) || Float.isInfinite(strength)) {
+      throw new IllegalArgumentException("The rim light strength cannot be negative: " + strength + ".");
+    }
+    rimColor.set(color);
+    rimStrength = strength;
+    return this;
+  }
+
+  /**
    * Frees the GPU objects of this material and releases a texture loaded with {@link #loadTexture(FlixelFile)}.
    *
    * <p>The shader and a texture set with {@link #setTexture(FlixelTexture)} are not destroyed, because other
@@ -605,6 +687,52 @@ public class FlixelMaterial {
 
   public @NotNull FlixelMaterial setRoughness(float roughness) {
     this.roughness = roughness;
+    return this;
+  }
+
+  /**
+   * Returns how many flat bands toon shading splits the light into.
+   *
+   * @return The number of bands, {@value #DEFAULT_BANDS} by default.
+   */
+  public int getBands() {
+    return bands;
+  }
+
+  /**
+   * Returns the color of the toon rim light. It is the material's own object: changing it changes the material.
+   *
+   * @return The live rim color, white by default. Its alpha is not used.
+   */
+  public @NotNull FlixelColor getRimColor() {
+    return rimColor;
+  }
+
+  /**
+   * Returns how strong the toon rim light is.
+   *
+   * @return The strength, 0 (off) by default.
+   */
+  public float getRimStrength() {
+    return rimStrength;
+  }
+
+  public float getRimWidth() {
+    return rimWidth;
+  }
+
+  /**
+   * Sets how much of a toon-shaded surface the rim light covers.
+   *
+   * <p>A surface gets rim light where its normal points away from the camera by enough: at 0.3 (the default), where
+   * the normal is more than about 73 degrees from pointing at the camera, which gives a thin edge on a sphere. 0
+   * gives no rim and 1 covers every surface that does not face the camera exactly.
+   *
+   * @param width The width, from 0 to 1.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setRimWidth(float width) {
+    rimWidth = width;
     return this;
   }
 

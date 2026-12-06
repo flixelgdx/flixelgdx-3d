@@ -575,6 +575,36 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void toonMaterialsDrawWithEveryAlphaModeTexturesAndFogWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(2, 2);
+    image.fill(0xFFFFFF80);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelMesh mesh = FlixelMesh.sphere(0.5f);
+    int count = 0;
+    for (FlixelMaterial.AlphaMode mode : FlixelMaterial.AlphaMode.values()) {
+      FlixelMaterial plain = FlixelMaterial.toon(FlixelColor.ORANGE).setAlphaMode(mode);
+      FlixelMaterial textured = FlixelMaterial.toon(FlixelColor.WHITE).setTexture(texture).setAlphaMode(mode)
+          .setBands(4).setRimLight(FlixelColor.CYAN, 0.8f).setRimWidth(0.4f);
+      scene.add(new FlixelModel(mesh, plain, count * 0.3f - 1f, 0f, 0f));
+      scene.add(new FlixelModel(mesh, textured, count * 0.3f - 1f, 1f, 0f));
+      count += 2;
+    }
+    scene.setLinearFog(1f, 8f);
+    assertFrameIsValid();
+    assertEquals(count, renderer().getFrameDraws());
+    assertTrue(FlixelShader3d.toon().isValid());
+    scene.setExponentialFog(0.2f);
+    FlixelMaterial first = FlixelMaterial.toon(FlixelColor.RED).setBands(1);
+    scene.add(new FlixelModel(mesh, first, 0f, -1f, 0f));
+    assertFrameIsValid();
+    first.setBands(6).getRimColor().set(FlixelColor.YELLOW);
+    assertFrameIsValid();
+    assertEquals(count + 1, renderer().getFrameDraws());
+    texture.destroy();
+    mesh.destroy();
+  }
+
+  @Test
   void changingAMaterialsAlphaModeChangesItsPipeline() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);

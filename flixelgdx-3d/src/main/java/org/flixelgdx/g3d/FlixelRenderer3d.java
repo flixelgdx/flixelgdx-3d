@@ -164,7 +164,7 @@ public final class FlixelRenderer3d {
   private final FlixelBox3 worldBox = new FlixelBox3();
   private final int[] frameData = new int[FRAME_INTS];
   private final int[] objectData = new int[OBJECT_INTS];
-  private final float[] materialData = new float[8];
+  private final float[] materialData = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
   private final int[] dynamicOffsets = new int[2];
   // One sampler per filter (nearest, linear) and wrap mode on each axis, created the first time a material needs it.
   private final GpuSampler[] samplers = new GpuSampler[2 * WRAP_MODES * WRAP_MODES];
@@ -916,29 +916,29 @@ public final class FlixelRenderer3d {
     return material.frameworkGroup != null;
   }
 
+  // Writes the material uniform (base color, alpha cutoff, toon bands and rim light) when any of it changed.
   private void uploadColor(FlixelMaterial material) {
+    float[] data = materialData;
     FlixelColor color = material.getColor();
+    data[0] = color.getRed();
+    data[1] = color.getGreen();
+    data[2] = color.getBlue();
+    data[3] = color.getAlpha();
+    data[4] = material.getAlphaCutoff();
+    data[5] = material.getBands();
+    data[6] = material.getRimWidth();
+    data[7] = 0f;
+    FlixelColor rim = material.getRimColor();
+    data[8] = rim.getRed();
+    data[9] = rim.getGreen();
+    data[10] = rim.getBlue();
+    data[11] = material.getRimStrength();
     float[] last = material.uploadedValues;
-    float r = color.getRed();
-    float g = color.getGreen();
-    float b = color.getBlue();
-    float a = color.getAlpha();
-    float cutoff = material.getAlphaCutoff();
-    if (material.colorUploaded && last[0] == r && last[1] == g && last[2] == b && last[3] == a
-        && last[4] == cutoff) {
+    if (material.colorUploaded && Arrays.equals(data, last)) {
       return;
     }
-    last[0] = r;
-    last[1] = g;
-    last[2] = b;
-    last[3] = a;
-    last[4] = cutoff;
-    materialData[0] = r;
-    materialData[1] = g;
-    materialData[2] = b;
-    materialData[3] = a;
-    materialData[4] = cutoff;
-    queue.writeBuffer(material.materialBuffer, 0L, materialData, 0, materialData.length);
+    System.arraycopy(data, 0, last, 0, data.length);
+    queue.writeBuffer(material.materialBuffer, 0L, data, 0, data.length);
     material.colorUploaded = true;
   }
 

@@ -207,4 +207,24 @@ class FlixelWgsl3dTest {
     assertTrue(FlixelWgsl3d.hasFragmentEntry("@fragment fn fs_main() {}"));
     assertFalse(FlixelWgsl3d.hasFragmentEntry("/* fn fs_main() */ fn other() {}"));
   }
+
+  @Test
+  void theMaterialUniformCarriesTheToonBandsAndRimLightAfterTheCutoff() {
+    FlixelWgslLayout material = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dMaterial");
+    assertEquals(0, material.getOffset(material.find("baseColor")));
+    assertEquals(16, material.getOffset(material.find("alphaCutoff")));
+    assertEquals(20, material.getOffset(material.find("bands")));
+    assertEquals(24, material.getOffset(material.find("rimWidth")));
+    assertEquals(32, material.getOffset(material.find("rimColor")));
+    assertEquals(FlixelWgsl3d.MATERIAL_SIZE, 48);
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_toon_band(amount: f32, bands: f32) -> f32"));
+    assertTrue(
+        FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_toon_light(normal: vec3f, worldPosition: vec3f, bands: f32)"));
+    assertTrue(
+        FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_rim(normal: vec3f, worldPosition: vec3f, width: f32) -> f32"));
+    String toon = FlixelShader3d.toon().getSource();
+    assertTrue(toon.contains("flixel3d_toon_light(in.normal, in.worldPosition, flixelMaterial.bands)"));
+    assertTrue(toon.contains("flixel3d_apply_fog("));
+    assertEquals(FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY, FlixelShader3d.toon().getFragmentEntry());
+  }
 }

@@ -227,6 +227,7 @@ grammar:
     - mipmaps
     - spatializer
     - stringdotjar
+    - toon
     - verlet
 
 # Build output, and the test sources, which follow the test conventions instead.
