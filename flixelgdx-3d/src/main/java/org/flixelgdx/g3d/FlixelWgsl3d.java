@@ -106,7 +106,7 @@ public final class FlixelWgsl3d {
       //   binding 1: Flixel3dObject uniform (the model matrix and the normal matrix of the object being drawn)
       //   binding 2: Flixel3dMaterial uniform (the material's base color)
       //   binding 3: the material's texture (a white pixel when the material has none)
-      //   binding 4: the sampler (nearest or linear, following the texture's smooth setting; it repeats)
+      //   binding 4: the sampler (from the material's filter and wrap modes)
       //
       // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
       // by name from Java with FlixelMaterial.setUniform(...).

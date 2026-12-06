@@ -66,7 +66,16 @@ import java.util.Objects;
  * material without a texture shows the base color. Colors are given as they appear on screen, like everywhere
  * else in FlixelGDX (see {@link FlixelWgsl3d} for how the lit shader still lights them correctly). The texture is
  * sampled smoothly when {@link FlixelTexture#isSmooth()} is {@code true} and with sharp pixels otherwise, and it
- * repeats when texture coordinates go past its edges.
+ * repeats when texture coordinates go past its edges. {@link #setFilter(TextureFilter)} and
+ * {@link #setWrap(TextureWrap, TextureWrap)} change that for this material only, without touching the texture, which
+ * may be shared with sprites.
+ *
+ * <h2>Surface values for later shading</h2>
+ *
+ * <p>A material also keeps an alpha mode with its cutoff, an emissive color, and metallic and roughness values. Models
+ * loaded from glTF files fill them in from the file. The built-in shaders do not use them yet (every material is drawn
+ * opaque, and the lit shader is not physically based), but they are kept so transparency and realistic shading can use
+ * them later without loading the model again.
  *
  * <h2>Uniforms</h2>
  *
@@ -99,12 +108,20 @@ public class FlixelMaterial {
 
   private final FlixelShader3d shader;
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
+  private final FlixelColor emissive = new FlixelColor(FlixelColor.BLACK);
   @Nullable
   private final FlixelUniformBuffer uniforms;
   @Nullable
   private FlixelTexture texture;
   @Nullable
   private FlixelGraphic graphic;
+  private TextureFilter filter = TextureFilter.DEFAULT;
+  private TextureWrap wrapU = TextureWrap.REPEAT;
+  private TextureWrap wrapV = TextureWrap.REPEAT;
+  private AlphaMode alphaMode = AlphaMode.OPAQUE;
+  private float alphaCutoff = 0.5f;
+  private float metallic;
+  private float roughness = 1f;
 
   boolean colorUploaded;
 
@@ -357,6 +374,46 @@ public class FlixelMaterial {
   }
 
   /**
+   * Chooses how the texture is sampled when it is drawn bigger or smaller than its pixel size.
+   *
+   * <p>{@link TextureFilter#DEFAULT} follows the texture's own {@link FlixelTexture#isSmooth()} flag, like a sprite.
+   * The other values override it for this material only, so a texture shared with sprites keeps its own setting.
+   *
+   * @param filter The filter to use.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setFilter(@NotNull TextureFilter filter) {
+    this.filter = Objects.requireNonNull(filter, "The filter cannot be null.");
+    return this;
+  }
+
+  /**
+   * Chooses what the texture shows where texture coordinates go past its edges.
+   *
+   * @param wrapU What happens past the left and right edges.
+   * @param wrapV What happens past the top and bottom edges.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setWrap(@NotNull TextureWrap wrapU, @NotNull TextureWrap wrapV) {
+    this.wrapU = Objects.requireNonNull(wrapU, "The horizontal wrap mode cannot be null.");
+    this.wrapV = Objects.requireNonNull(wrapV, "The vertical wrap mode cannot be null.");
+    return this;
+  }
+
+  /**
+   * Sets how the alpha of the base color and texture should be treated.
+   *
+   * <p>The value is stored for the transparency support that comes later. Today every material is drawn opaque.
+   *
+   * @param alphaMode The alpha mode.
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial setAlphaMode(@NotNull AlphaMode alphaMode) {
+    this.alphaMode = Objects.requireNonNull(alphaMode, "The alpha mode cannot be null.");
+    return this;
+  }
+
+  /**
    * Frees the GPU objects of this material and releases a texture loaded with {@link #loadTexture(FlixelFile)}.
    *
    * <p>The shader and a texture set with {@link #setTexture(FlixelTexture)} are not destroyed, because other
@@ -453,7 +510,107 @@ public class FlixelMaterial {
     return this;
   }
 
+  public @NotNull TextureFilter getFilter() {
+    return filter;
+  }
+
+  public @NotNull TextureWrap getWrapU() {
+    return wrapU;
+  }
+
+  public @NotNull TextureWrap getWrapV() {
+    return wrapV;
+  }
+
+  public @NotNull AlphaMode getAlphaMode() {
+    return alphaMode;
+  }
+
+  /**
+   * Returns the alpha below which a pixel is cut out in {@link AlphaMode#MASK} mode.
+   *
+   * @return The cutoff, 0.5 by default.
+   */
+  public float getAlphaCutoff() {
+    return alphaCutoff;
+  }
+
+  public @NotNull FlixelMaterial setAlphaCutoff(float alphaCutoff) {
+    this.alphaCutoff = alphaCutoff;
+    return this;
+  }
+
+  /**
+   * Returns the emissive color, the light the surface gives off by itself. It is the material's own object.
+   *
+   * <p>It is stored as it appears on screen, like the base color, and is black by default. The built-in shaders do
+   * not draw it yet.
+   *
+   * @return The live emissive color.
+   */
+  public @NotNull FlixelColor getEmissive() {
+    return emissive;
+  }
+
+  /**
+   * Returns how metallic the surface is, from 0 (not at all) to 1 (bare metal).
+   *
+   * @return The metallic value, 0 by default. The built-in shaders do not use it yet.
+   */
+  public float getMetallic() {
+    return metallic;
+  }
+
+  public @NotNull FlixelMaterial setMetallic(float metallic) {
+    this.metallic = metallic;
+    return this;
+  }
+
+  /**
+   * Returns how rough the surface is, from 0 (a mirror) to 1 (fully matte).
+   *
+   * @return The roughness value, 1 by default. The built-in shaders do not use it yet.
+   */
+  public float getRoughness() {
+    return roughness;
+  }
+
+  public @NotNull FlixelMaterial setRoughness(float roughness) {
+    this.roughness = roughness;
+    return this;
+  }
+
   public boolean isDestroyed() {
     return destroyed;
+  }
+
+  /** How a texture is sampled when it is drawn bigger or smaller than its pixel size. */
+  public enum TextureFilter {
+    /** Follow the texture's own smooth flag ({@link FlixelTexture#isSmooth()}). */
+    DEFAULT,
+    /** Sharp pixels, for pixel art. */
+    NEAREST,
+    /** Smooth blending between pixels. */
+    LINEAR
+  }
+
+  /** What a texture shows where texture coordinates go past its edges. */
+  public enum TextureWrap {
+    /** The texture repeats, like floor tiles. */
+    REPEAT,
+    /** The edge pixels are stretched outward. */
+    CLAMP,
+    /** The texture repeats, flipped every other time, like reflections between two mirrors. */
+    MIRROR
+  }
+
+  /** How the alpha of a material is treated, matching the alpha modes of glTF. */
+  public enum AlphaMode {
+    /** Alpha is ignored and the surface is fully opaque. */
+    OPAQUE,
+    /** Pixels with an alpha below the cutoff are cut out; the rest are opaque. */
+    MASK,
+    /** The surface is blended with what is behind it. */
+    BLEND
   }
 }

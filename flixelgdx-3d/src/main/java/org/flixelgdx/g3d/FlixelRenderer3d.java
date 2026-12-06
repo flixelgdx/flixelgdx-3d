@@ -136,6 +136,7 @@ public final class FlixelRenderer3d {
   private static final int LIGHT_INTS = FlixelWgsl3d.LIGHT_SIZE / 4;
   private static final int LIGHTS_START = FlixelWgsl3d.LIGHTS_OFFSET / 4;
   private static final int LIGHT_DIRECTIONAL = 0;
+  private static final int WRAP_MODES = 3;
 
   private long ringBytes = INITIAL_RING_BYTES;
   private long frameOffset;
@@ -147,6 +148,8 @@ public final class FlixelRenderer3d {
   private final int[] objectData = new int[OBJECT_INTS];
   private final float[] colorData = new float[4];
   private final int[] dynamicOffsets = new int[2];
+  // One sampler per filter (nearest, linear) and wrap mode on each axis, created the first time a material needs it.
+  private final GpuSampler[] samplers = new GpuSampler[2 * WRAP_MODES * WRAP_MODES];
   private final GpuLimits limits = new GpuLimits();
   private final GpuBufferDescriptor bufferDescriptor = new GpuBufferDescriptor();
   private final GpuTextureDescriptor textureDescriptor = new GpuTextureDescriptor();
@@ -173,10 +176,6 @@ public final class FlixelRenderer3d {
   private FlixelRingAllocator allocator;
   @Nullable
   private GpuBindGroupLayout frameworkLayout;
-  @Nullable
-  private GpuSampler nearestSampler;
-  @Nullable
-  private GpuSampler linearSampler;
   @Nullable
   private FlixelTexture white;
   @Nullable
@@ -434,8 +433,6 @@ public final class FlixelRenderer3d {
     e[4].sampler.type = GpuSamplerBindingType.FILTERING;
     frameworkLayout = current.createBindGroupLayout(layoutDescriptor);
 
-    nearestSampler = createSampler(GpuFilterMode.NEAREST, "flixel3d nearest");
-    linearSampler = createSampler(GpuFilterMode.LINEAR, "flixel3d linear");
     FlixelImage pixel = new FlixelImage(1, 1);
     pixel.fill(0xFFFFFFFF);
     white = gpu.createTexture(pixel);
@@ -464,13 +461,11 @@ public final class FlixelRenderer3d {
       frameworkLayout.release();
       frameworkLayout = null;
     }
-    if (nearestSampler != null) {
-      nearestSampler.release();
-      nearestSampler = null;
-    }
-    if (linearSampler != null) {
-      linearSampler.release();
-      linearSampler = null;
+    for (int i = 0; i < samplers.length; i++) {
+      if (samplers[i] != null) {
+        samplers[i].release();
+        samplers[i] = null;
+      }
     }
     if (white != null) {
       white.destroy();
@@ -507,16 +502,32 @@ public final class FlixelRenderer3d {
     }
   }
 
-  private GpuSampler createSampler(GpuFilterMode filter, String label) {
-    samplerDescriptor.reset();
-    samplerDescriptor.label = label;
-    samplerDescriptor.addressModeU = GpuAddressMode.REPEAT;
-    samplerDescriptor.addressModeV = GpuAddressMode.REPEAT;
-    samplerDescriptor.addressModeW = GpuAddressMode.REPEAT;
-    samplerDescriptor.magFilter = filter;
-    samplerDescriptor.minFilter = filter;
-    samplerDescriptor.mipmapFilter = GpuMipmapFilterMode.NEAREST;
-    return device.createSampler(samplerDescriptor);
+  /** Returns the shared sampler for a filter and two wrap modes, creating it the first time it is needed. */
+  private GpuSampler getSampler(boolean linear, FlixelMaterial.TextureWrap wrapU, FlixelMaterial.TextureWrap wrapV) {
+    int index = (linear ? WRAP_MODES * WRAP_MODES : 0) + wrapU.ordinal() * WRAP_MODES + wrapV.ordinal();
+    GpuSampler sampler = samplers[index];
+    if (sampler == null) {
+      GpuFilterMode filter = linear ? GpuFilterMode.LINEAR : GpuFilterMode.NEAREST;
+      samplerDescriptor.reset();
+      samplerDescriptor.label = "flixel3d sampler";
+      samplerDescriptor.addressModeU = addressMode(wrapU);
+      samplerDescriptor.addressModeV = addressMode(wrapV);
+      samplerDescriptor.addressModeW = GpuAddressMode.REPEAT;
+      samplerDescriptor.magFilter = filter;
+      samplerDescriptor.minFilter = filter;
+      samplerDescriptor.mipmapFilter = GpuMipmapFilterMode.NEAREST;
+      sampler = device.createSampler(samplerDescriptor);
+      samplers[index] = sampler;
+    }
+    return sampler;
+  }
+
+  private static GpuAddressMode addressMode(FlixelMaterial.TextureWrap wrap) {
+    return switch (wrap) {
+      case REPEAT -> GpuAddressMode.REPEAT;
+      case CLAMP -> GpuAddressMode.CLAMP_TO_EDGE;
+      case MIRROR -> GpuAddressMode.MIRROR_REPEAT;
+    };
   }
 
   /**
@@ -635,7 +646,10 @@ public final class FlixelRenderer3d {
     FlixelGpuTexture gpuTexture = texture instanceof FlixelGpuTexture t && !t.isDestroyed() ? t
         : (FlixelGpuTexture) white;
     GpuTextureView view = gpuTexture.getView();
-    GpuSampler sampler = gpuTexture != white && gpuTexture.isSmooth() ? linearSampler : nearestSampler;
+    FlixelMaterial.TextureFilter filter = material.getFilter();
+    boolean linear = filter == FlixelMaterial.TextureFilter.LINEAR
+        || filter == FlixelMaterial.TextureFilter.DEFAULT && gpuTexture != white && gpuTexture.isSmooth();
+    GpuSampler sampler = getSampler(linear, material.getWrapU(), material.getWrapV());
     if (material.frameworkGroup == null || material.boundView != view || material.boundSampler != sampler
         || material.boundRing != ring) {
       if (material.frameworkGroup != null) {

@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FlixelMaterialTest {
@@ -121,5 +122,34 @@ class FlixelMaterialTest {
     FlixelMaterial material = FlixelMaterial.load(TestShaders.file("shaders/3d/tint.wgsl", TestShaders.TINT));
     assertTrue(material.getShader().isValid());
     assertTrue(material.hasUniform("tint"));
+  }
+
+  @Test
+  void samplingAlphaAndSurfaceValuesHaveDefaultsAndCanBeChanged() {
+    FlixelMaterial material = new FlixelMaterial();
+    assertEquals(FlixelMaterial.TextureFilter.DEFAULT, material.getFilter());
+    assertEquals(FlixelMaterial.TextureWrap.REPEAT, material.getWrapU());
+    assertEquals(FlixelMaterial.TextureWrap.REPEAT, material.getWrapV());
+    assertEquals(FlixelMaterial.AlphaMode.OPAQUE, material.getAlphaMode());
+    assertEquals(0.5f, material.getAlphaCutoff());
+    assertEquals(0f, material.getMetallic());
+    assertEquals(1f, material.getRoughness());
+    assertEquals(FlixelColor.BLACK.getRgba8888(), material.getEmissive().getRgba8888());
+    assertSame(material, material.setFilter(FlixelMaterial.TextureFilter.NEAREST)
+        .setWrap(FlixelMaterial.TextureWrap.CLAMP, FlixelMaterial.TextureWrap.MIRROR)
+        .setAlphaMode(FlixelMaterial.AlphaMode.BLEND).setAlphaCutoff(0.1f).setMetallic(1f).setRoughness(0.2f));
+    material.getEmissive().set(FlixelColor.RED);
+    assertEquals(FlixelMaterial.TextureFilter.NEAREST, material.getFilter());
+    assertEquals(FlixelMaterial.TextureWrap.CLAMP, material.getWrapU());
+    assertEquals(FlixelMaterial.TextureWrap.MIRROR, material.getWrapV());
+    assertEquals(FlixelMaterial.AlphaMode.BLEND, material.getAlphaMode());
+    assertEquals(0.1f, material.getAlphaCutoff());
+    assertEquals(1f, material.getMetallic());
+    assertEquals(0.2f, material.getRoughness());
+    assertEquals(FlixelColor.RED.getRgba8888(), material.getEmissive().getRgba8888());
+    assertThrows(NullPointerException.class, () -> material.setFilter(null));
+    assertThrows(NullPointerException.class, () -> material.setWrap(null, FlixelMaterial.TextureWrap.REPEAT));
+    assertThrows(NullPointerException.class, () -> material.setWrap(FlixelMaterial.TextureWrap.REPEAT, null));
+    assertThrows(NullPointerException.class, () -> material.setAlphaMode(null));
   }
 }
