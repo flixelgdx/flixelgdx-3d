@@ -28,6 +28,7 @@ import org.flixelgdx.asset.FlixelAssetManager;
 import org.flixelgdx.backend.gpu.FlixelGpuBatch;
 import org.flixelgdx.backend.gpu.FlixelGpuBootstrap;
 import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
+import org.flixelgdx.graphics.FlixelGraphic;
 import org.flixelgdx.graphics.FlixelGraphicsManager;
 import org.flixelgdx.graphics.FlixelImage;
 import org.flixelgdx.graphics.FlixelTexture;
@@ -188,6 +189,32 @@ class FlixelScene3dGpuTest {
     assertNotNull(scene.getDepthTexture());
     mesh.destroy();
     material.destroy();
+  }
+
+  @Test
+  void spritesDrawMaskedBlendedLitAndUnlitWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(8, 4);
+    image.fill(0xFFFFFF80);
+    FlixelGraphic sheet = new FlixelGraphic(Flixel.assets, "test://gpu-sheet", gpu.createTexture(image));
+    FlixelSprite3d masked = new FlixelSprite3d().loadGraphic(sheet.retain(), 4, 4).setPixelsPerUnit(4f);
+    FlixelSprite3d blended = new FlixelSprite3d(0.5f, 0f, 0f).loadGraphic(sheet.retain(), 4, 4)
+        .setAlphaMode(FlixelMaterial.AlphaMode.BLEND).flip(true, false).setAlpha(0.5f);
+    FlixelSprite3d lit = new FlixelSprite3d(-0.5f, 0f, 0f).loadGraphic(sheet.retain(), 4, 4).setLit(true)
+        .setBillboard(FlixelSprite3d.Billboard.SPHERICAL);
+    FlixelSprite3d sign = new FlixelSprite3d(0f, 0f, -1f).loadGraphic(sheet.retain(), 4, 4)
+        .setBillboard(FlixelSprite3d.Billboard.NONE).setAngleY(30f);
+    scene.add(masked);
+    scene.add(blended);
+    scene.add(lit);
+    scene.add(sign);
+    assertFrameIsValid();
+    assertEquals(4, renderer().getFrameDraws());
+    masked.animation.add("blink", new int[] { 0, 1 }, 10, true);
+    masked.animation.play("blink");
+    masked.update(0.15f);
+    assertEquals(4, masked.getCurrentFrame().getRegionX());
+    assertFrameIsValid();
+    assertEquals(4, renderer().getFrameDraws());
   }
 
   @Test
