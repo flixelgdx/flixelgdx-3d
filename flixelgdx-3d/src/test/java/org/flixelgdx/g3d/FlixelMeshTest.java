@@ -206,4 +206,24 @@ class FlixelMeshTest {
     assertTrue(mesh.isDestroyed());
     assertFalse(mesh.isUploaded());
   }
+
+  @Test
+  void theBuiltInShapesMeasureTheirBoundsOnce() {
+    FlixelMesh box = FlixelMesh.box(2f, 4f, 6f);
+    assertBounds(box, -1f, -2f, -3f, 1f, 2f, 3f);
+    assertSame(box.getBounds(), box.getBounds());
+    assertBounds(FlixelMesh.plane(10f, 4f), -5f, 0f, -2f, 5f, 0f, 2f);
+    assertBounds(FlixelMesh.sphere(0.5f), -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
+    assertTrue(new FlixelMesh(new float[0], new int[0]).getBounds().isEmpty());
+  }
+
+  private static void assertBounds(FlixelMesh mesh, float minX, float minY, float minZ, float maxX, float maxY,
+      float maxZ) {
+    assertEquals(minX, mesh.getBounds().getMinX(), EPSILON);
+    assertEquals(minY, mesh.getBounds().getMinY(), EPSILON);
+    assertEquals(minZ, mesh.getBounds().getMinZ(), EPSILON);
+    assertEquals(maxX, mesh.getBounds().getMaxX(), EPSILON);
+    assertEquals(maxY, mesh.getBounds().getMaxY(), EPSILON);
+    assertEquals(maxZ, mesh.getBounds().getMaxZ(), EPSILON);
+  }
 }

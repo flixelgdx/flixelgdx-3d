@@ -23,6 +23,7 @@
  */
 package org.flixelgdx.g3d;
 
+import org.flixelgdx.g3d.math.FlixelBox3;
 import org.jetbrains.annotations.NotNull;
 
 import io.github.stringdotjar.jwebgpu.GpuBuffer;
@@ -58,6 +59,12 @@ import java.util.Objects;
  * counterclockwise when seen from the side the surface faces, which is the side that is drawn unless the material
  * is double-sided.
  *
+ * <h2>Bounds</h2>
+ *
+ * <p>When a mesh is created it measures the box around its vertices once ({@link #getBounds()}). The renderer moves
+ * that box into the world to skip meshes the camera cannot see, and sorts see-through meshes by its center, so the
+ * vertices are never walked again while drawing.
+ *
  * <h2>GPU memory</h2>
  *
  * <p>The data is copied to the GPU the first time the mesh is drawn, once, and the GPU copy is reused every frame
@@ -85,6 +92,7 @@ public class FlixelMesh {
 
   private final float[] vertices;
   private final int[] indices;
+  private final FlixelBox3 bounds = new FlixelBox3();
   private final int vertexCount;
   private GpuBuffer vertexBuffer;
   private GpuBuffer indexBuffer;
@@ -123,6 +131,9 @@ public class FlixelMesh {
     this.vertices = vertices;
     this.indices = indices;
     this.vertexCount = count;
+    for (int v = 0; v < vertices.length; v += FLOATS_PER_VERTEX) {
+      bounds.extend(vertices[v], vertices[v + 1], vertices[v + 2]);
+    }
   }
 
   /**
@@ -437,6 +448,18 @@ public class FlixelMesh {
    */
   public int @NotNull [] getIndices() {
     return indices;
+  }
+
+  /**
+   * Returns the box around every vertex of the mesh, in the mesh's own space, measured once when it was created.
+   *
+   * <p>The box belongs to the mesh; read it, or copy it, but do not change it. A mesh without vertices has an empty
+   * box.
+   *
+   * @return The local bounds.
+   */
+  public @NotNull FlixelBox3 getBounds() {
+    return bounds;
   }
 
   public int getVertexCount() {

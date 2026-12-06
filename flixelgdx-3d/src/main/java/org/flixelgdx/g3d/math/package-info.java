@@ -11,6 +11,8 @@
  *   <li>{@link org.flixelgdx.g3d.math.FlixelMatrix3d FlixelMatrix3d}: static helpers that build model, view and
  *       projection matrices inside the framework's {@link org.flixelgdx.math.FlixelMatrix FlixelMatrix}, so there
  *       is only one 4x4 matrix type.</li>
+ *   <li>{@link org.flixelgdx.g3d.math.FlixelBox3 FlixelBox3}: an axis-aligned box, the cheap stand-in for a shape
+ *       when asking whether it can be seen.</li>
  * </ul>
  *
  * <p>3D space is y-up and right-handed, and 1 unit is 1 meter, which matches glTF. Methods that take angles in
