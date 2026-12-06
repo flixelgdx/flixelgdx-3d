@@ -13,8 +13,9 @@
 
 > [!WARNING]
 > FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
-> models) with simple materials, a 3D camera, directional lights and a depth buffer (see
-> [What exists today](#what-exists-today)). Culling, transparency, animation and physics are still being built.
+> models) with simple materials, see-through and cut-out surfaces, a 3D camera, directional lights and a depth buffer,
+> and skips what the camera cannot see (see [What exists today](#what-exists-today)). Animation and physics are still
+> being built.
 
 ---
 
@@ -38,7 +39,8 @@ the web), and its shaders are written in WGSL.
 
 - **3D math** (`org.flixelgdx.g3d.math`): `FlixelVector3`, `FlixelQuaternion`, and `FlixelMatrix3d`, a set of
   static helpers that build model, view (look-at), perspective and orthographic matrices inside the framework's
-  `FlixelMatrix`. Nothing allocates while you use them.
+  `FlixelMatrix`, plus `FlixelBox3` (an axis-aligned box) and `FlixelFrustum` (the six planes around what a camera
+  sees). Nothing allocates while you use them.
 - **3D objects** (`org.flixelgdx.g3d`): `IFlixelBasic3d`, `FlixelBasic3d`, `FlixelObject3d` (position, quaternion
   rotation, scale, arcade motion, cached local and world matrices, and parent/child transforms) and
   `FlixelGroup3d`.
@@ -47,6 +49,13 @@ the web), and its shaders are written in WGSL.
   orthographic); `FlixelModel` (a mesh with a material); `FlixelMesh` with built-in boxes, planes and spheres;
   `FlixelMaterial` with an unlit and a lit (Lambert) shader, a base color, an optional texture, and custom WGSL
   shaders with uniforms set by name; and `FlixelLight` (directional) plus the scene's ambient color.
+- **Culling**: every mesh measures the box around it once, and the scene skips meshes whose box is outside the
+  camera's view before anything reaches the GPU (`scene.setFrustumCulling(false)` turns it off;
+  `getDrawnCount()` and `getCulledCount()` show what it saved).
+- **Transparency**: a material's alpha mode follows glTF. `OPAQUE` ignores alpha, `MASK` cuts out pixels below a
+  cutoff (leaves, fences), and `BLEND` mixes with what is behind it (glass, water); blended meshes are drawn after
+  the solid ones, from far to near. Custom shaders get every mode for free. Mirrored objects (a negative scale) still
+  show their outside.
 - **glTF 2.0 models**: `new FlixelModel().loadModel(file)` loads a static `.glb` or `.gltf` file (meshes,
   materials, textures and the node tree). The file is loaded once through `Flixel.assets` and shared by every model
   that shows it (`FlixelModelData`), and each part of the model is a `FlixelModelNode` you can find by name and move.
@@ -66,6 +75,11 @@ public class PlayState extends FlixelState {
     scene.add(crate);
     scene.add(new FlixelModel(FlixelMesh.plane(10f, 10f), FlixelMaterial.lit(FlixelColor.GRAY), 0f, -0.5f, 0f));
 
+    // A see-through pane of blue glass in front of the crate.
+    FlixelMaterial glass = FlixelMaterial.lit(FlixelColor.BLUE).setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+    glass.getColor().setAlpha(0.4f);
+    scene.add(new FlixelModel(FlixelMesh.box(1.5f, 1f, 0.05f), glass, 0f, 0f, 1f));
+
     // A glTF model exported from Blender or any other 3D tool.
     FlixelModel duck = new FlixelModel().loadModel(Flixel.files.internal("models/duck.glb"));
     scene.add(duck.setPosition(2f, -0.5f, 0f));
@@ -84,7 +98,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 - 3D math (vectors, matrices, quaternions) that does not create garbage every frame
 - Transforms, the 3D scene, and a 3D camera (done)
 - Meshes and static glTF model loading (done)
-- Basic materials and depth testing (done), culling, and sorting for transparent objects
+- Basic materials and depth testing, frustum culling, and sorting for transparent objects (done)
 - Arcade physics: velocity, drag, box overlap, and raycasts
 
 **Stylized track**

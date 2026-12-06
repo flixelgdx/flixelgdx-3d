@@ -4,8 +4,8 @@ FlixelGDX 3D is the 3D extension for [FlixelGDX](https://github.com/flixelgdx/fl
 it is put together and why.
 
 > [!NOTE]
-> The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene, its renderer and static glTF
-> loading exist (see
+> The extension is in its first phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
+> culling and transparency) and static glTF loading exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -36,6 +36,10 @@ relationship is why it lives in its own repository.
   4x4 type: `compose` (translation, rotation and scale), `perspective`, `ortho`, `lookAt`, `invert`,
   `determinant` and an alias-safe `mul`. The camera matrices look down `-z` and support both clip depth ranges;
   without an explicit flag they use `Flixel.graphics.isDepthZeroToOne()`, which is `true` for WebGPU.
+- **`FlixelBox3`**: an axis-aligned box (grow around points, center, size, radius) that `transform(matrix, out)`
+  moves into the axis-aligned box around its turned and scaled corners.
+- **`FlixelFrustum`**: the six planes around what a camera sees, read from a view-projection matrix for either clip
+  depth range, with point, sphere and box tests that answer inside, outside or intersecting.
 
 Every method changes an object in place or writes into an `out` parameter, so nothing allocates per frame. Methods
 that take degrees use the plain name; methods that take radians add a `Rad` suffix.
@@ -49,7 +53,9 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
   to a 2D state or group.
 - **`FlixelObject3d`**: position, quaternion rotation, scale, and `FlixelObject`-style arcade motion (velocity,
   acceleration, drag, maximum velocity, and angular versions in degrees per second). It keeps a local and a world
-  matrix with dirty flags, so they are only rebuilt after a change. `addChild(...)` links transforms: a child's world
+  matrix with dirty flags, so they are only rebuilt after a change. When the world matrix is rebuilt it also records
+  whether it mirrors the object (a negative determinant, from an odd number of negative scales), read with
+  `isWorldMirrored()`. `addChild(...)` links transforms: a child's world
   matrix is its parent's world matrix times its own local matrix, and moving a parent marks all of its descendants
   dirty without allocating. Parenting does not update or draw the child; it still belongs in a scene or group.
 - **`FlixelGroup3d`**: a group of `IFlixelBasic3d` members that is itself a 3D object. It stores its members in the
@@ -62,7 +68,7 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
   degrees, or radians with the `Rad` methods) or orthographic (a height in meters), its aspect ratio comes from the
   scene, and its own `lookAt(...)` points the lens (not the back) at the target. The view (the inverse of its world
   matrix), the projection and their product are cached and rebuilt only after a change, and the projection uses
-  `Flixel.graphics.isDepthZeroToOne()`.
+  `Flixel.graphics.isDepthZeroToOne()`. Its `getFrustum()` is cached the same way.
 - **`FlixelLight`**: a directional light (direction, color, intensity, on or off). Its `Type` enum has only
   `DIRECTIONAL` today; point and spot lights will be new values with their own settings, and the uniform layout
   already reserves a position, a range and a cone for them.
@@ -73,17 +79,21 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
 - **`FlixelMesh`**: interleaved vertices (position, normal, texture coordinate; 32 bytes each) and 32-bit triangle
   indices, uploaded once to two GPU buffers and kept in memory to upload again after a device loss. `box(...)`,
   `plane(...)` and `sphere(...)` build the built-in shapes on the CPU: y-up, right-handed, counterclockwise front
-  faces, unit normals pointing out, and texture coordinates from the top-left.
+  faces, unit normals pointing out, and texture coordinates from the top-left. Every mesh measures the box around
+  its vertices once when it is created (`getBounds()`).
 - **`FlixelShader3d`**: one WGSL file put after the 3D preamble. The built-in `unlit()` and `lit()` shaders are
   shared; `load(FlixelFile)` reads a custom one, usually from `shaders/3d/`. The uniform struct at
   `@group(1) @binding(0)` is laid out with the framework's `FlixelWgslLayout`, the same parser 2D shaders use.
 - **`FlixelMaterial`**: a shader plus a base color, an optional texture (`setTexture(...)`, or `loadTexture(...)`
   through `Flixel.assets`) with its own filter and wrap modes, double-sided drawing, and its own copy of the shader's
-  uniforms, set by name with `setUniform(...)` (stored in the framework's `FlixelUniformBuffer`). It also keeps an
-  alpha mode and cutoff, an emissive color, and metallic and roughness values, filled in by glTF files for the
-  transparency and realistic shading that come later; the built-in shaders do not use them yet.
+  uniforms, set by name with `setUniform(...)` (stored in the framework's `FlixelUniformBuffer`). Its alpha mode
+  (`OPAQUE`, `MASK` with a cutoff, or `BLEND`) decides how alpha is used; see
+  [Culling and transparency](#culling-and-transparency). It also keeps an emissive color, and metallic and roughness
+  values, filled in by glTF files for the realistic shading that comes later; the built-in shaders do not use them
+  yet.
 - **`FlixelRenderer3d`**: the object `draw3d(...)` receives. `drawMesh(mesh, material, worldMatrix)` records one
-  draw. There is one renderer for the game.
+  draw (`drawMesh(mesh, material, worldMatrix, mirrored)` takes the mirrored flag an object cached). There is one
+  renderer for the game.
 - **`FlixelWgsl3d`**: the 3D shader contract: the preamble text and the sizes and names the renderer and the shader
   plugin agree on.
 
@@ -109,8 +119,10 @@ add(scene);
       render scale) and its depth target (`DEPTH24_PLUS`) match that size, recreating both when it changed;
    2. writes the frame uniform (camera, ambient color, lights) into the uniform ring;
    3. opens a pass that clears the color target to the background color and the depth target to 1;
-   4. calls `draw3d(...)` on every child that exists and is visible, which ends up in `drawMesh(...)`;
-   5. ends the pass, even when a child throws.
+   4. calls `draw3d(...)` on every child that exists and is visible, which ends up in `drawMesh(...)`: meshes out of
+      view are skipped, solid and cut-out meshes are recorded right away, and blended meshes are kept aside;
+   5. records the blended meshes, sorted from the farthest to the nearest;
+   6. ends the pass, even when a child throws.
 3. **Draw.** During the camera passes, `FlixelScene3d.draw(FlixelBatch)` only draws its color target through the 2D
    batch (with its tint, angle and scroll factor), like a sprite draws its texture. Two cameras showing the scene
    draw the same image; the scene is not rendered twice.
@@ -130,7 +142,7 @@ mirroring the 2D contract:
 |-----------------|------|------|-----------------|
 | 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights (736 bytes) | Uniform ring, dynamic offset per scene |
 | 0 / 1 | `flixelObject` | Model matrix and normal matrix (112 bytes) | Uniform ring, dynamic offset per draw |
-| 0 / 2 | `flixelMaterial` | Base color (16 bytes) | The material's own small buffer, written when the color changes |
+| 0 / 2 | `flixelMaterial` | Base color and alpha cutoff (32 bytes) | The material's own small buffer, written when the color changes |
 | 0 / 3 | `flixelTexture` | The material's texture, or a white pixel | Material bind group |
 | 0 / 4 | `flixelSampler` | The material's filter (by default the texture's smooth flag) and wrap modes | Material bind group, one shared sampler per combination |
 | 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
@@ -140,8 +152,9 @@ uniform buffer that is rewound at the start of every frame and filled front to b
 device's `minUniformBufferOffsetAlignment`; it starts at 256 KB and doubles (up to 64 MB) the frame after one did not
 fit. Nothing else is created while drawing:
 
-- **Pipelines** are cached by a number built from the shader, the vertex layout, the color and depth formats, and
-  the culling mode.
+- **Pipelines** are cached by a number built from the shader, the vertex layout, the color and depth formats, the
+  culling mode, the front face winding (clockwise for mirrored meshes), and the alpha mode (which decides the blend
+  state and whether depth is written).
 - **Bind groups** are built once per material and rebuilt only when its texture view, its sampler or the ring
   buffer changes.
 - **Meshes** are uploaded once. Materials upload their base color and uniforms only when they change, so a
@@ -153,8 +166,46 @@ stored as it appears on screen (sRGB) in `RGBA8_UNORM`, and `fs_main` returns su
 lit shader converts to linear light with `flixel3d_to_linear(...)`, lights with `flixel3d_light(...)` and converts
 back with `flixel3d_to_srgb(...)`, so lighting adds up correctly without changing the framework's formats.
 
-There is **no MSAA** yet: the scene targets have one sample, like the framework's render targets. Materials are
-**opaque**: they write their color without blending, and transparency sorting comes later.
+There is **no MSAA** yet: the scene targets have one sample, like the framework's render targets.
+
+#### Culling and transparency
+
+**Frustum culling** is on by default (`FlixelScene3d.setFrustumCulling(...)`). Before a mesh is drawn, its local box
+is moved into the world with the draw's matrix (`FlixelBox3.transform(...)`) and tested against the camera's cached
+frustum; a box entirely outside is skipped before any GPU work. `getDrawnCount()` and `getCulledCount()` on the scene
+report the last render. Turn culling off only to debug, for example when a custom vertex shader moves vertices far
+outside the mesh's box.
+
+**Alpha modes** follow glTF. A shader's `fs_main` only returns a color with straight alpha. `FlixelWgsl3d.assemble`
+turns it into a plain function and adds an entry point, `flixel3d_fs`, which calls it and then applies the mode it
+reads from the pipeline constant `flixel3d_alpha_mode`, the way the framework's 2D entry point premultiplies:
+
+| Mode | In the shader | Blending | Depth write | When it is drawn |
+|------|---------------|----------|-------------|------------------|
+| `OPAQUE` | alpha is set to 1 | off | on | while the children draw |
+| `MASK` | pixels with alpha below `getAlphaCutoff()` are discarded, the rest get alpha 1 | off | on | while the children draw |
+| `BLEND` | the color is premultiplied by its alpha | premultiplied "over", like the 2D renderer | off (still tested) | after every other mesh, from far to near |
+
+Blended meshes are kept in arrays that only grow, with a copy of their world matrix, and sorted (an insertion sort,
+which keeps equal distances in draw order) by the squared distance from the camera to the center of their world box.
+Sorting whole meshes cannot order the triangles inside one mesh, or two meshes that cross; that is the usual limit of
+this approach.
+
+A see-through material is a material in `BLEND` mode with an alpha below 1 in its base color or texture:
+
+```java
+FlixelMaterial glass = FlixelMaterial.lit(FlixelColor.CYAN).setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+glass.getColor().setAlpha(0.3f);
+```
+
+A shader whose `fs_main` cannot be wrapped (it does not return a plain `vec4f`, for example a struct with
+`@location(0)`) still works, and a warning says so when it is created: its color is written as it is in `OPAQUE` and
+`MASK` modes (nothing is cut out), and blended as straight alpha in `BLEND` mode. Blended meshes are still sorted and
+do not write depth.
+
+**Mirrored meshes**: a world matrix with a negative determinant turns counterclockwise front faces clockwise, so
+those draws use a pipeline whose front face is clockwise. `FlixelObject3d` works the sign out only when it rebuilds
+its world matrix; `drawMesh(...)` without the flag works it out from the matrix on every call.
 
 ### glTF models (`org.flixelgdx.g3d`)
 
@@ -265,8 +316,8 @@ Full rigid-body physics may come later as an optional module.
 
 ### Planned phases
 
-1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials, depth and static glTF
-   loading (all done), then culling, transparency sorting, and arcade physics.
+1. **Foundation**: 3D math, transforms, the scene, the camera, meshes, basic materials, depth, static glTF
+   loading, frustum culling and transparency (all done), then arcade physics.
 2. **Stylized track**: billboard sprites, toon shading, and retro looks.
 3. **Realistic track**: PBR, shadows, skinning, and instancing.
 
