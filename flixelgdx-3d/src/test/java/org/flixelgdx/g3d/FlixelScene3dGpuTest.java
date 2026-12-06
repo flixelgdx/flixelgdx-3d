@@ -24,6 +24,7 @@
 package org.flixelgdx.g3d;
 
 import org.flixelgdx.Flixel;
+import org.flixelgdx.asset.FlixelAssetManager;
 import org.flixelgdx.backend.gpu.FlixelGpuBatch;
 import org.flixelgdx.backend.gpu.FlixelGpuBootstrap;
 import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
@@ -50,6 +51,10 @@ import io.github.stringdotjar.jwebgpu.GpuInstance;
 import io.github.stringdotjar.jwebgpu.GpuTexture;
 import io.github.stringdotjar.jwebgpu.JWebGpu;
 import io.github.stringdotjar.jwebgpu.ffm.JWebGpuFfm;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -511,5 +516,45 @@ class FlixelScene3dGpuTest {
     assertEquals(pipelines + 2, renderer().getPipelineCount(), "unmirrored again, the first pipeline is reused");
     mesh.destroy();
     material.destroy();
+  }
+
+  @Test
+  void theAlphaBlendModeAndSponzaSampleModelsRecordWithoutValidationErrors() {
+    Path models = Paths.get("..", "test-models");
+    String[] paths = { "AlphaBlendModeTest/glTF/AlphaBlendModeTest.gltf", "Sponza/glTF/Sponza.gltf" };
+    assumeTrue(Files.isRegularFile(models.resolve(paths[0])) && Files.isRegularFile(models.resolve(paths[1])),
+        "The sample models are not downloaded into test-models/.");
+    FlixelAssetManager savedAssets = Flixel.assets;
+    Flixel.assets = TestGltf.assets(models);
+    gpu.setImageDecoder(TestGltf::decode);
+    try {
+      FlixelModel alpha = new FlixelModel().loadModel(TestGltf.file(models, paths[0]));
+      FlixelModelData data = alpha.getModelData();
+      assertNotNull(data);
+      int blended = 0;
+      int masked = 0;
+      for (int i = 0; i < data.getMaterialCount(); i++) {
+        FlixelMaterial.AlphaMode mode = data.getMaterial(i).getAlphaMode();
+        blended += mode == FlixelMaterial.AlphaMode.BLEND ? 1 : 0;
+        masked += mode == FlixelMaterial.AlphaMode.MASK ? 1 : 0;
+      }
+      assertTrue(blended > 0 && masked > 0, "the file uses every alpha mode");
+      scene.add(alpha);
+      scene.getCamera().setPosition(0f, 1f, 6f).lookAt(0f, 1f, 0f);
+      assertFrameIsValid();
+      assertTrue(renderer().getFrameDraws() > 0);
+
+      alpha.kill();
+      FlixelModel sponza = new FlixelModel().loadModel(TestGltf.file(models, paths[1]));
+      scene.add(sponza);
+      scene.getCamera().setPosition(-8f, 2f, 0f).lookAt(8f, 3f, 0f);
+      assertFrameIsValid();
+      assertTrue(renderer().getFrameDraws() > 0);
+      assertTrue(scene.getCulledCount() > 0, "the part of the palace behind the camera is culled");
+    } finally {
+      gpu.setImageDecoder(null);
+      Flixel.assets = savedAssets;
+      renderer().dispose();
+    }
   }
 }
