@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FlixelScene3dTest {
@@ -209,6 +210,23 @@ class FlixelScene3dTest {
     assertEquals(3, scene.getDrawnCount());
     assertEquals(0, scene.getCulledCount());
     assertEquals(0, renderer.getCulledCount());
+    scene.destroy();
+  }
+
+  @Test
+  void aFixedResolutionCanBeSetAndCleared() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    assertFalse(scene.hasFixedResolution());
+    assertEquals(0, scene.getResolutionWidth());
+    assertSame(scene, scene.setResolution(320, 180));
+    assertTrue(scene.hasFixedResolution());
+    assertEquals(320, scene.getResolutionWidth());
+    assertEquals(180, scene.getResolutionHeight());
+    assertThrows(IllegalArgumentException.class, () -> scene.setResolution(0, 180));
+    assertThrows(IllegalArgumentException.class, () -> scene.setResolution(320, -1));
+    assertSame(scene, scene.clearResolution());
+    assertFalse(scene.hasFixedResolution());
+    assertEquals(0, scene.getResolutionHeight());
     scene.destroy();
   }
 }

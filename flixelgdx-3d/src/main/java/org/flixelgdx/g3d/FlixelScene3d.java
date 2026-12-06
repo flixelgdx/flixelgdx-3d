@@ -95,7 +95,8 @@ import java.util.function.Predicate;
  *
  * <p>The color target is a framework render target sized to the scene's size times the render scale
  * ({@code Flixel.graphics.getRenderScale()}), so lowering the render scale makes the 3D world cheaper to draw, the
- * same way it does for the 2D scene. Both targets are recreated when that size changes. A scene that no 2D camera
+ * same way it does for the 2D scene. {@link #setResolution(int, int)} gives the targets a fixed size instead, for
+ * the chunky pixels of early 3D consoles. Both targets are recreated when their size changes. A scene that no 2D camera
  * has drawn for a couple of frames (for example because its state is hidden under a substate) is not rendered until
  * it is drawn again. When no WebGPU renderer is active (in tests or a headless run), the scene updates normally and
  * simply draws nothing.
@@ -154,6 +155,8 @@ public class FlixelScene3d extends FlixelObject {
   private int depthGeneration;
   private int targetWidth;
   private int targetHeight;
+  private int resolutionWidth;
+  private int resolutionHeight;
   private int drawnCount;
   private int culledCount;
   private float screenRayLength;
@@ -272,7 +275,8 @@ public class FlixelScene3d extends FlixelObject {
     float drawY = cam != null ? cam.worldToViewY(getY(), getScrollY()) : getY();
     float w = getWidth();
     float h = getHeight();
-    target.getTexture().setSmooth(antialiasing);
+    // A fixed low resolution is meant to show big, sharp pixels, so it is always scaled up without smoothing.
+    target.getTexture().setSmooth(antialiasing && resolutionWidth == 0);
     batch.setColor(color);
     batch.draw(region, drawX, drawY, w * 0.5f, h * 0.5f, w, h, 1f, 1f, getAngle(), false, target.isFlipped());
     batch.setColor(FlixelColor.WHITE);
@@ -472,9 +476,16 @@ public class FlixelScene3d extends FlixelObject {
    * @return {@code false} when the graphics backend cannot provide a GPU color target.
    */
   boolean prepareTargets(@NotNull FlixelRenderer3d renderer) {
-    float scale = Flixel.graphics.getRenderScale();
-    int w = Math.max(1, Math.round(getWidth() * scale));
-    int h = Math.max(1, Math.round(getHeight() * scale));
+    int w;
+    int h;
+    if (resolutionWidth > 0) {
+      w = resolutionWidth;
+      h = resolutionHeight;
+    } else {
+      float scale = Flixel.graphics.getRenderScale();
+      w = Math.max(1, Math.round(getWidth() * scale));
+      h = Math.max(1, Math.round(getHeight() * scale));
+    }
     if (colorTarget == null || w != targetWidth || h != targetHeight) {
       releaseTargets();
       FlixelRenderTarget created = Flixel.graphics.createRenderTarget(w, h);
@@ -548,6 +559,55 @@ public class FlixelScene3d extends FlixelObject {
   @Nullable
   GpuTextureView getColorView() {
     return colorTarget instanceof FlixelGpuRenderTarget gpu ? gpu.getGpuTexture().getView() : null;
+  }
+
+  /**
+   * Renders the 3D world at a fixed, usually low, number of pixels, whatever the scene's size and the render scale.
+   *
+   * <p>The picture is then stretched over the scene with sharp, nearest-neighbor scaling, so every 3D pixel shows as
+   * a crisp block, like on early 3D consoles. It is also much cheaper to draw. The camera's aspect ratio still comes
+   * from the scene's size, so a resolution with a different shape gives pixels that are not square, as old consoles
+   * often did. Mouse picking with {@link #raycastScreen(float, float, FlixelRaycastHit)} works the same way, because
+   * it measures points in the scene's own size.
+   *
+   * <pre>{@code
+   * scene.setResolution(320, 180); // A 16:9 scene drawn with 320 x 180 big pixels.
+   * scene.clearResolution();       // Back to the scene's size times the render scale.
+   * }</pre>
+   *
+   * @param width The width of the color target, in pixels.
+   * @param height The height of the color target, in pixels.
+   * @return This scene, for chaining.
+   * @throws IllegalArgumentException If a size is below 1.
+   */
+  public @NotNull FlixelScene3d setResolution(int width, int height) {
+    if (width < 1 || height < 1) {
+      throw new IllegalArgumentException("A scene resolution needs at least 1 x 1 pixels, not " + width + " x "
+          + height + ".");
+    }
+    resolutionWidth = width;
+    resolutionHeight = height;
+    return this;
+  }
+
+  /**
+   * Turns a fixed resolution off: the targets go back to the scene's size times the render scale.
+   *
+   * @return This scene, for chaining.
+   */
+  public @NotNull FlixelScene3d clearResolution() {
+    resolutionWidth = 0;
+    resolutionHeight = 0;
+    return this;
+  }
+
+  /**
+   * Returns whether {@link #setResolution(int, int)} fixed the size of the targets.
+   *
+   * @return {@code true} when the scene renders at a fixed resolution.
+   */
+  public boolean hasFixedResolution() {
+    return resolutionWidth > 0;
   }
 
   /**
@@ -730,7 +790,26 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
-   * Returns the width of the color target in pixels: the scene's width times the render scale.
+   * Returns the fixed width set with {@link #setResolution(int, int)}.
+   *
+   * @return The width in pixels, or {@code 0} when the resolution is not fixed.
+   */
+  public int getResolutionWidth() {
+    return resolutionWidth;
+  }
+
+  /**
+   * Returns the fixed height set with {@link #setResolution(int, int)}.
+   *
+   * @return The height in pixels, or {@code 0} when the resolution is not fixed.
+   */
+  public int getResolutionHeight() {
+    return resolutionHeight;
+  }
+
+  /**
+   * Returns the width of the color target in pixels: the fixed resolution, or else the scene's width times the
+   * render scale.
    *
    * @return The target width, or {@code 0} before the scene was first rendered.
    */
@@ -739,7 +818,8 @@ public class FlixelScene3d extends FlixelObject {
   }
 
   /**
-   * Returns the height of the color target in pixels: the scene's height times the render scale.
+   * Returns the height of the color target in pixels: the fixed resolution, or else the scene's height times the
+   * render scale.
    *
    * @return The target height, or {@code 0} before the scene was first rendered.
    */

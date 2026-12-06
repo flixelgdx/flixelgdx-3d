@@ -28,6 +28,7 @@ import org.flixelgdx.asset.FlixelAssetManager;
 import org.flixelgdx.backend.gpu.FlixelGpuBatch;
 import org.flixelgdx.backend.gpu.FlixelGpuBootstrap;
 import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
+import org.flixelgdx.g3d.physics.FlixelRaycastHit;
 import org.flixelgdx.graphics.FlixelGraphic;
 import org.flixelgdx.graphics.FlixelGraphicsManager;
 import org.flixelgdx.graphics.FlixelImage;
@@ -340,6 +341,51 @@ class FlixelScene3dGpuTest {
     assertFrameIsValid();
     assertEquals(100, scene.getTargetWidth());
     assertEquals(50, scene.getTargetHeight());
+  }
+
+  @Test
+  void aFixedResolutionSizesTheTargetsAndPickingStillHitsTheCenter() {
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial material = FlixelMaterial.unlit(FlixelColor.RED);
+    FlixelModel box = new FlixelModel(mesh, material);
+    scene.add(box);
+    scene.setResolution(40, 30);
+    gpu.setRenderScale(2f);
+    assertFrameIsValid();
+    assertEquals(40, scene.getTargetWidth());
+    assertEquals(30, scene.getTargetHeight());
+    GpuTexture depth = scene.getDepthTexture();
+    FlixelTexture color = scene.getTexture();
+    assertEquals(40, color.getWidth());
+    assertFrameIsValid();
+    assertSame(depth, scene.getDepthTexture(), "the targets are kept while the resolution stays the same");
+    assertSame(color, scene.getTexture());
+    assertEquals(160f / 120f, scene.getCamera().getAspect(), 1e-6f, "the aspect ratio comes from the scene's size");
+
+    FlixelRaycastHit hit = new FlixelRaycastHit();
+    assertTrue(scene.raycastScreen(80f, 60f, null, true, hit));
+    assertSame(box, hit.getObject());
+    assertFalse(scene.raycastScreen(2f, 2f, null, true, hit));
+
+    scene.setAntialiasing(true);
+    gpu.getDevice().pushErrorScope(GpuErrorFilter.VALIDATION);
+    gpu.beginFrame();
+    manager().render(gpu);
+    FlixelGpuBatch batch = (FlixelGpuBatch) gpu.getBatch();
+    batch.setProjection(new FlixelMatrix().setToOrtho2DYDown(0, 0, 320, 240, true));
+    batch.begin();
+    scene.draw(batch);
+    batch.end();
+    gpu.endFrame();
+    assertNull(popValidationError());
+    assertFalse(color.isSmooth(), "a fixed resolution is scaled up with sharp pixels, even with antialiasing on");
+
+    scene.clearResolution();
+    assertFrameIsValid();
+    assertEquals(320, scene.getTargetWidth());
+    assertEquals(240, scene.getTargetHeight());
+    mesh.destroy();
+    material.destroy();
   }
 
   @Test
