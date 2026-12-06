@@ -1,0 +1,193 @@
+name: CI Build Check
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: Formatting check (Spotless)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout flixelgdx-3d
+        uses: actions/checkout@v4
+        with:
+          path: flixelgdx-3d
+
+      - name: Checkout flixelgdx
+        uses: actions/checkout@v4
+        with:
+          repository: flixelgdx/flixelgdx
+          ref: master
+          path: flixelgdx
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        working-directory: flixelgdx-3d
+        run: chmod +x gradlew
+
+      - name: Check formatting
+        working-directory: flixelgdx-3d
+        run: ./gradlew spotlessCheck --no-daemon --warning-mode all
+        shell: bash
+
+  quality:
+    name: Code quality (jlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout flixelgdx-3d
+        uses: actions/checkout@v4
+        with:
+          path: flixelgdx-3d
+
+      - name: Checkout flixelgdx
+        uses: actions/checkout@v4
+        with:
+          repository: flixelgdx/flixelgdx
+          ref: master
+          path: flixelgdx
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        working-directory: flixelgdx-3d
+        run: chmod +x gradlew
+
+      - name: Check code quality
+        working-directory: flixelgdx-3d
+        run: ./gradlew jlintCheck --no-daemon --warning-mode all
+        shell: bash
+
+  javadoc:
+    name: Javadoc (doclint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout flixelgdx-3d
+        uses: actions/checkout@v4
+        with:
+          path: flixelgdx-3d
+
+      - name: Checkout flixelgdx
+        uses: actions/checkout@v4
+        with:
+          repository: flixelgdx/flixelgdx
+          ref: master
+          path: flixelgdx
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: 'gradle'
+
+      - name: Grant execute permission for gradlew
+        working-directory: flixelgdx-3d
+        run: chmod +x gradlew
+
+      - name: Javadoc all Java modules
+        working-directory: flixelgdx-3d
+        run: |
+          ./gradlew javadocAll --no-daemon --warning-mode all 2>&1 | tee "$RUNNER_TEMP/javadoc.log"
+          # -Werror in the Javadoc options does not catch all doclint diagnostics (e.g. broken
+          # @link references) in JDK 25, so we grep the captured output as a second gate.
+          if grep -qE '\.java:[0-9]+: warning:' "$RUNNER_TEMP/javadoc.log"; then
+            echo "" >&2
+            echo "Javadoc produced source-level warnings (treating as errors):" >&2
+            grep -E '\.java:[0-9]+: warning:' "$RUNNER_TEMP/javadoc.log" >&2
+            exit 1
+          fi
+        shell: bash
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout flixelgdx-3d
+        uses: actions/checkout@v4
+        with:
+          path: flixelgdx-3d
+
+      - name: Checkout flixelgdx
+        uses: actions/checkout@v4
+        with:
+          repository: flixelgdx/flixelgdx
+          ref: master
+          path: flixelgdx
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: 'gradle'
+
+      - name: Grant execute permission for gradlew
+        working-directory: flixelgdx-3d
+        run: chmod +x gradlew
+
+      - name: Run every unit test
+        working-directory: flixelgdx-3d
+        run: ./gradlew test --no-daemon --warning-mode all
+        shell: bash
+
+      # The coverage report can be downloaded from the run's summary page, even when the tests fail.
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: flixelgdx-3d/flixelgdx-3d/build/reports/jacoco/test/html
+          if-no-files-found: ignore
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout flixelgdx-3d
+        uses: actions/checkout@v4
+        with:
+          path: flixelgdx-3d
+
+      - name: Checkout flixelgdx
+        uses: actions/checkout@v4
+        with:
+          repository: flixelgdx/flixelgdx
+          ref: master
+          path: flixelgdx
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: 'gradle'
+
+      - name: Grant execute permission for gradlew
+        working-directory: flixelgdx-3d
+        run: chmod +x gradlew
+
+      - name: Build
+        working-directory: flixelgdx-3d
+        run: ./gradlew assemble --no-daemon --warning-mode all
+        shell: bash
