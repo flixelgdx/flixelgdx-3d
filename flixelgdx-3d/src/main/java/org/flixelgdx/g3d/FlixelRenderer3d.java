@@ -98,6 +98,8 @@ import io.github.stringdotjar.jwebgpu.GpuVertexBufferLayout;
 import io.github.stringdotjar.jwebgpu.GpuVertexFormat;
 import io.github.stringdotjar.jwebgpu.GpuVertexStepMode;
 
+import java.util.Arrays;
+
 /**
  * Draws meshes into a 3D scene; the object a 3D object receives in {@link IFlixelBasic3d#draw3d(FlixelRenderer3d)}.
  *
@@ -142,9 +144,14 @@ public final class FlixelRenderer3d {
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int WRAP_MODES = 3;
   private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
+  private static final int INITIAL_BLENDED = 16;
 
   private long ringBytes = INITIAL_RING_BYTES;
   private long frameOffset;
+
+  // Only set by tests: every draw that reaches the recording step, in the order it is recorded.
+  @Nullable
+  FlixelArray<FlixelMaterial> drawLog;
 
   private final FlixelLongMap<GpuRenderPipeline> pipelines = new FlixelLongMap<>();
   private final FlixelArray<FlixelShader3d> builtShaders = new FlixelArray<>(FlixelShader3d[]::new);
@@ -193,6 +200,16 @@ public final class FlixelRenderer3d {
   private FlixelScene3d scene;
   @Nullable
   private FlixelFrustum frustum;
+  // The blended draws of the scene being drawn, kept until every solid draw is recorded. The arrays only grow.
+  private FlixelMesh[] blendMeshes = new FlixelMesh[INITIAL_BLENDED];
+  private FlixelMaterial[] blendMaterials = new FlixelMaterial[INITIAL_BLENDED];
+  private FlixelMatrix[] blendWorlds = newMatrices(new FlixelMatrix[INITIAL_BLENDED], 0);
+  private float[] blendDistances = new float[INITIAL_BLENDED];
+  private int[] blendOrder = new int[INITIAL_BLENDED];
+  private float eyeX;
+  private float eyeY;
+  private float eyeZ;
+  private int blendCount;
   private int generation;
   private int uniformAlignment = 256;
   private int drawCount;
@@ -243,6 +260,10 @@ public final class FlixelRenderer3d {
    * with {@code world} first, and a mesh whose box lies entirely outside the camera's view is skipped and counted in
    * {@link #getCulledCount()}.
    *
+   * <p>A mesh whose material blends ({@link FlixelMaterial.AlphaMode#BLEND}) is not drawn right away: it is kept
+   * until every child of the scene has drawn, then all of them are drawn from the farthest to the nearest (measured
+   * from the camera to the center of their box in the world), so each one blends with what is behind it.
+   *
    * @param mesh The shape to draw.
    * @param material How its surface looks.
    * @param world The matrix that places the mesh in the world, usually {@link FlixelObject3d#getWorldMatrix()}. It is
@@ -253,12 +274,25 @@ public final class FlixelRenderer3d {
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()) {
       return;
     }
-    if (frustum != null) {
+    boolean blended = material.getAlphaMode() == FlixelMaterial.AlphaMode.BLEND;
+    if (frustum != null || blended) {
       mesh.getBounds().transform(world, worldBox);
-      if (frustum.testBox(worldBox) == FlixelFrustum.Result.OUTSIDE) {
+      if (frustum != null && frustum.testBox(worldBox) == FlixelFrustum.Result.OUTSIDE) {
         culledCount++;
         return;
       }
+    }
+    if (blended) {
+      keepBlended(mesh, material, world);
+    } else {
+      record(mesh, material, world);
+    }
+  }
+
+  /** Records one draw into the open pass, or only logs it when no pass is being recorded. */
+  private void record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world) {
+    if (drawLog != null) {
+      drawLog.add(material);
     }
     if (!recording) {
       return;
@@ -360,6 +394,7 @@ public final class FlixelRenderer3d {
     recording = true;
     try {
       target.drawChildren(this);
+      drawBlended();
     } finally {
       recording = false;
       endScene(target);
@@ -383,6 +418,7 @@ public final class FlixelRenderer3d {
     startScene(target, camera);
     try {
       target.drawChildren(this);
+      drawBlended();
     } finally {
       endScene(target);
     }
@@ -391,14 +427,85 @@ public final class FlixelRenderer3d {
   private void startScene(FlixelScene3d target, FlixelCamera3d camera) {
     scene = target;
     frustum = target.isFrustumCulling() ? camera.getFrustum() : null;
+    float[] eye = camera.getWorldMatrix().val;
+    eyeX = eye[FlixelMatrix.M03];
+    eyeY = eye[FlixelMatrix.M13];
+    eyeZ = eye[FlixelMatrix.M23];
     drawCount = 0;
     culledCount = 0;
+    blendCount = 0;
   }
 
   private void endScene(FlixelScene3d target) {
     target.setStats(drawCount - culledCount, culledCount);
+    // Forget the blended draws (all of them, when a child threw before they were drawn), so nothing is kept alive.
+    for (int i = 0; i < blendCount; i++) {
+      blendMeshes[i] = null;
+      blendMaterials[i] = null;
+    }
+    blendCount = 0;
     scene = null;
     frustum = null;
+  }
+
+  /**
+   * Keeps a blended draw for {@link #drawBlended()}, with its world matrix copied and its distance to the camera
+   * measured from the center of {@link #worldBox}, which holds the mesh's box in the world.
+   */
+  private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world) {
+    if (blendCount == blendMeshes.length) {
+      int size = blendCount * 2;
+      blendMeshes = Arrays.copyOf(blendMeshes, size);
+      blendMaterials = Arrays.copyOf(blendMaterials, size);
+      blendWorlds = newMatrices(Arrays.copyOf(blendWorlds, size), blendCount);
+      blendDistances = Arrays.copyOf(blendDistances, size);
+      blendOrder = Arrays.copyOf(blendOrder, size);
+    }
+    float distance = 0f;
+    if (!worldBox.isEmpty()) {
+      float dx = worldBox.getCenterX() - eyeX;
+      float dy = worldBox.getCenterY() - eyeY;
+      float dz = worldBox.getCenterZ() - eyeZ;
+      distance = dx * dx + dy * dy + dz * dz;
+    }
+    int i = blendCount++;
+    blendMeshes[i] = mesh;
+    blendMaterials[i] = material;
+    blendWorlds[i].set(world);
+    blendDistances[i] = distance;
+  }
+
+  /**
+   * Draws the blended meshes kept during the scene, from the farthest to the nearest. Draws at the same distance keep
+   * the order they were made in.
+   */
+  private void drawBlended() {
+    int count = blendCount;
+    int[] order = blendOrder;
+    float[] distances = blendDistances;
+    // An insertion sort: no garbage, stable, and fast for the few see-through meshes a scene usually has.
+    for (int i = 0; i < count; i++) {
+      float distance = distances[i];
+      int j = i;
+      while (j > 0 && distances[order[j - 1]] < distance) {
+        order[j] = order[j - 1];
+        j--;
+      }
+      order[j] = i;
+    }
+    for (int i = 0; i < count; i++) {
+      int at = order[i];
+      record(blendMeshes[at], blendMaterials[at], blendWorlds[at]);
+    }
+  }
+
+  // Fills every empty slot of an array, from index from on, with a new matrix. Only used when the array grows.
+  @SuppressWarnings("jlint:hot-path-allocation")
+  private static FlixelMatrix[] newMatrices(FlixelMatrix[] matrices, int from) {
+    for (int i = from; i < matrices.length; i++) {
+      matrices[i] = new FlixelMatrix();
+    }
+    return matrices;
   }
 
   /**

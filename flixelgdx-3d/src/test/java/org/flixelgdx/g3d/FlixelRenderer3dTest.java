@@ -23,11 +23,17 @@
  */
 package org.flixelgdx.g3d;
 
+import org.flixelgdx.collections.FlixelArray;
+import org.flixelgdx.util.FlixelColor;
+import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FlixelRenderer3dTest {
@@ -64,5 +70,103 @@ class FlixelRenderer3dTest {
     assertTrue(struct.isValid());
     assertFalse(struct.handlesAlpha());
     assertEquals(FlixelWgsl3d.FRAGMENT_ENTRY, struct.getFragmentEntry());
+  }
+
+  private static FlixelMaterial material(FlixelMaterial.AlphaMode mode) {
+    return FlixelMaterial.unlit(FlixelColor.WHITE).setAlphaMode(mode);
+  }
+
+  private static FlixelRenderer3d logging() {
+    FlixelRenderer3d renderer = new FlixelRenderer3d();
+    renderer.drawLog = new FlixelArray<>(FlixelMaterial[]::new);
+    return renderer;
+  }
+
+  @Test
+  void blendedMeshesAreDrawnAfterSolidOnesFromTheFarthestToTheNearest() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial near = material(FlixelMaterial.AlphaMode.BLEND);
+    FlixelMaterial solid = material(FlixelMaterial.AlphaMode.OPAQUE);
+    FlixelMaterial far = material(FlixelMaterial.AlphaMode.BLEND);
+    FlixelMaterial mask = material(FlixelMaterial.AlphaMode.MASK);
+    FlixelMaterial middle = material(FlixelMaterial.AlphaMode.BLEND);
+    scene.add(new FlixelModel(mesh, near, 0f, 0f, 2f));
+    scene.add(new FlixelModel(mesh, solid, 0f, 0f, -20f));
+    scene.add(new FlixelModel(mesh, far, 0f, 0f, -10f));
+    scene.add(new FlixelModel(mesh, mask, 0f, 0f, 1f));
+    scene.add(new FlixelModel(mesh, middle, 1f, 0f, -3f));
+    FlixelRenderer3d renderer = logging();
+    renderer.countScene(scene);
+    FlixelMaterial[] expected = { solid, mask, far, middle, near };
+    assertEquals(expected.length, renderer.drawLog.getSize());
+    for (int i = 0; i < expected.length; i++) {
+      assertSame(expected[i], renderer.drawLog.get(i), "draw " + i);
+    }
+    assertEquals(5, scene.getDrawnCount());
+
+    renderer.drawLog.clear();
+    scene.getCamera().setPosition(0f, 0f, -30f).lookAt(0f, 0f, 0f);
+    renderer.countScene(scene);
+    assertSame(near, renderer.drawLog.get(2), "seen from the other side, the nearest glass is now the farthest");
+    assertSame(far, renderer.drawLog.get(4));
+    scene.destroy();
+  }
+
+  @Test
+  void blendedMeshesAtTheSameDistanceKeepTheirOrderAndManyOfThemStillSort() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    scene.setFrustumCulling(false);
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial left = material(FlixelMaterial.AlphaMode.BLEND);
+    FlixelMaterial right = material(FlixelMaterial.AlphaMode.BLEND);
+    scene.add(new FlixelModel(mesh, left, -2f, 0f, 0f));
+    scene.add(new FlixelModel(mesh, right, 2f, 0f, 0f));
+    int many = 40;
+    FlixelArray<FlixelMaterial> panes = new FlixelArray<>(FlixelMaterial[]::new);
+    for (int i = 0; i < many; i++) {
+      FlixelMaterial pane = material(FlixelMaterial.AlphaMode.BLEND);
+      panes.add(pane);
+      scene.add(new FlixelModel(mesh, pane, 0f, 0f, (i * 7) % many - 50f));
+    }
+    FlixelRenderer3d renderer = logging();
+    for (int frame = 0; frame < 2; frame++) {
+      renderer.drawLog.clear();
+      renderer.countScene(scene);
+      assertEquals(many + 2, renderer.drawLog.getSize());
+      for (int k = 1; k < many; k++) {
+        int before = panes.indexOf(renderer.drawLog.get(k - 1), true);
+        int after = panes.indexOf(renderer.drawLog.get(k), true);
+        assertTrue((before * 7) % many < (after * 7) % many, "pane " + k + " is nearer than the one before it");
+      }
+      assertSame(left, renderer.drawLog.get(many), "equal distances keep the order they were drawn in");
+      assertSame(right, renderer.drawLog.get(many + 1));
+    }
+    scene.destroy();
+  }
+
+  @Test
+  void blendedMeshesOutOfViewAreCulledAndAThrowingChildDropsTheRest() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial glass = material(FlixelMaterial.AlphaMode.BLEND);
+    scene.add(new FlixelModel(mesh, glass));
+    scene.add(new FlixelModel(mesh, glass, 0f, 0f, 30f));
+    FlixelRenderer3d renderer = logging();
+    renderer.countScene(scene);
+    assertEquals(1, renderer.drawLog.getSize());
+    assertEquals(1, renderer.getCulledCount(), "the glass behind the camera");
+
+    scene.add(new FlixelBasic3d() {
+      @Override
+      public void draw3d(@NotNull FlixelRenderer3d r) {
+        throw new IllegalStateException("broken child");
+      }
+    });
+    renderer.drawLog.clear();
+    assertThrows(IllegalStateException.class, () -> renderer.countScene(scene));
+    assertEquals(0, renderer.drawLog.getSize(), "the glass kept before the throw is never drawn");
+    assertNull(renderer.getScene());
+    scene.destroy();
   }
 }
