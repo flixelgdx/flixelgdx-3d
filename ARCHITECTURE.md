@@ -4,8 +4,9 @@ FlixelGDX 3D is the 3D extension for [FlixelGDX](https://github.com/flixelgdx/fl
 it is put together and why.
 
 > [!NOTE]
-> The extension is in its first phase: the repository and build are set up, but no 3D code exists yet. Everything
-> under [The plan](#the-plan) is the agreed design, not a description of working code.
+> The extension is in its first phase. The 3D math and the 3D object hierarchy exist (see
+> [What exists today](#what-exists-today)); nothing can be drawn yet. Everything else under [The plan](#the-plan) is
+> the agreed design, not a description of working code.
 
 The extension depends on the framework; nothing in the framework depends on the extension. That one-way
 relationship is why it lives in its own repository.
@@ -21,6 +22,37 @@ relationship is why it lives in its own repository.
 
   It never depends on a platform backend (`flixelgdx-desktop`, `flixelgdx-html5`, `flixelgdx-android`), so the
   same jar works on every platform. Full rigid-body physics, if it comes, will be a separate optional module.
+
+## What exists today
+
+### 3D math (`org.flixelgdx.g3d.math`)
+
+- **`FlixelVector3`**: a mutable, chainable 3D vector (add, subtract, dot, cross, normalize, lerp, distance,
+  transform by a matrix as a point or as a direction, project, rotate by a quaternion).
+- **`FlixelQuaternion`**: a mutable rotation (axis-angle, Euler angles in the order yaw, pitch, roll, multiply,
+  inverse, slerp, look rotation, conversion to a matrix).
+- **`FlixelMatrix3d`**: static helpers that write into the framework's `FlixelMatrix` instead of adding a second
+  4x4 type: `compose` (translation, rotation and scale), `perspective`, `ortho`, `lookAt`, `invert`,
+  `determinant` and an alias-safe `mul`. The camera matrices look down `-z` and support both clip depth ranges;
+  without an explicit flag they use `Flixel.graphics.isDepthZeroToOne()`, which is `true` for WebGPU.
+
+Every method changes an object in place or writes into an `out` parameter, so nothing allocates per frame. Methods
+that take degrees use the plain name; methods that take radians add a `Rad` suffix.
+
+### 3D objects (`org.flixelgdx.g3d`)
+
+- **`IFlixelBasic3d`**: extends `IFlixelBasic` and marks a type as a 3D object. It adds no methods yet; the 3D draw
+  call comes with the renderer.
+- **`FlixelBasic3d`**: lifecycle flags, kill and revive, and destroy, like `FlixelBasic`. Its `draw(FlixelBatch)`
+  logs one warning per class in debug mode (`Flixel.isDebugMode()`), because reaching it means the object was added
+  to a 2D state or group.
+- **`FlixelObject3d`**: position, quaternion rotation, scale, and `FlixelObject`-style arcade motion (velocity,
+  acceleration, drag, maximum velocity, and angular versions in degrees per second). It keeps a local and a world
+  matrix with dirty flags, so they are only rebuilt after a change. `addChild(...)` links transforms: a child's world
+  matrix is its parent's world matrix times its own local matrix, and moving a parent marks all of its descendants
+  dirty without allocating. Parenting does not update or draw the child; it still belongs in a scene or group.
+- **`FlixelGroup3d`**: a group of `IFlixelBasic3d` members that is itself a 3D object. It stores its members in the
+  framework's `FlixelGroup`, so it behaves like a 2D group (add, remove, recycle, max size).
 
 ## The plan
 
@@ -104,9 +136,8 @@ The build uses **Gradle** with the **Kotlin DSL**, set up the same way as the fr
   findings and starts empty.
 
 `./gradlew test` runs the unit tests and then checks with [JaCoCo](https://www.jacoco.org/jacoco/) that they cover
-at least 70% of the lines and 60% of the branches. While the module only holds `package-info.java`, the tests,
-coverage check and Javadoc have nothing to run on, so they are skipped. Once the first class is added, the build
-fails until it has tests (the `requireTests` task) and until they meet the coverage floor.
+at least 70% of the lines and 60% of the branches. The build also fails when the module has code but no tests (the
+`requireTests` task). The tests are headless: they need no GPU and no window.
 
 ## GitHub integration
 

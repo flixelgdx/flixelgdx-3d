@@ -12,8 +12,9 @@
 </div>
 
 > [!WARNING]
-> FlixelGDX 3D is a work in progress and **nothing is implemented yet**. This repository currently holds the build
-> setup and the plan. Everything below describes what the extension is being built to do, not what it does today.
+> FlixelGDX 3D is a work in progress and **nothing can be drawn yet**. The 3D math and the 3D object hierarchy
+> exist (see [What exists today](#what-exists-today)); the scene, the renderer and everything else below are still
+> being built.
 
 ---
 
@@ -32,6 +33,22 @@ timers, input, audio and debugger, so there is no second set of systems to learn
 
 Like the framework, it draws with WebGPU through jwebgpu on every platform FlixelGDX supports (desktop, Android and
 the web), and its shaders are written in WGSL.
+
+## What exists today
+
+- **3D math** (`org.flixelgdx.g3d.math`): `FlixelVector3`, `FlixelQuaternion`, and `FlixelMatrix3d`, a set of
+  static helpers that build model, view (look-at), perspective and orthographic matrices inside the framework's
+  `FlixelMatrix`. Nothing allocates while you use them.
+- **3D objects** (`org.flixelgdx.g3d`): `IFlixelBasic3d`, `FlixelBasic3d`, `FlixelObject3d` (position, quaternion
+  rotation, scale, arcade motion, cached local and world matrices, and parent/child transforms) and
+  `FlixelGroup3d`.
+
+```java
+FlixelObject3d crate = new FlixelObject3d(0f, 0f, -5f)
+    .setScale(2f)
+    .setAngleY(45f)
+    .setVelocity(0f, 0f, 1f);
+```
 
 ## Planned features
 

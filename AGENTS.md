@@ -19,8 +19,8 @@ This repository is a **standalone extension**: it is pure Java and depends on `f
 Maven Central / JitPack coordinate. Runtime verification happens in a separate game project that consumes this
 extension.
 
-The extension is in its earliest phase: the repository is set up, but no 3D code exists yet. See
-`ARCHITECTURE.md` for the planned design.
+The extension is in its earliest phase: the 3D math and the 3D object hierarchy exist, but nothing can be drawn yet.
+See `ARCHITECTURE.md` for what exists and the planned design.
 
 ---
 
