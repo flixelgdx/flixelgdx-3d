@@ -10,9 +10,14 @@
 //              scene's color target)
 //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint, texture transform and outline size of one
 //              draw)
-//   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands and rim light)
-//   binding 3: the material's texture (a white pixel when the material has none)
-//   binding 4: the sampler (from the material's filter and wrap modes)
+//   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands, rim light and physically
+//              based values)
+//   binding 3: the material's base color texture (a white pixel when the material has none)
+//   binding 4: the sampler (from the material's filter and wrap modes), shared by every texture of the material
+//   binding 5: the metallic-roughness texture (metal in blue, roughness in green; a white pixel when there is none)
+//   binding 6: the normal map (a flat normal when there is none)
+//   binding 7: the occlusion texture (in red; a white pixel when there is none)
+//   binding 8: the emissive texture (a white pixel when there is none)
 //
 // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
 // by name from Java with FlixelMaterial.setUniform(...).
@@ -135,8 +140,20 @@ struct Flixel3dMaterial {
   bands: f32,
   // How wide the toon rim light is, from 0 (none) to 1 (the whole surface). See flixel3d_rim(...).
   rimWidth: f32,
+  // How strongly the normal map bends the surface in its x and y directions. 0 when the material has no normal map,
+  // so shaders skip it.
+  normalScale: f32,
   // The rim light color in rgb, as it appears on screen (sRGB), and its strength in a. A strength of 0 turns it off.
   rimColor: vec4f,
+  // The light the surface gives off by itself in rgb, as it appears on screen (sRGB), and its strength in a. It is
+  // multiplied with the emissive texture.
+  emissive: vec4f,
+  // How metallic the surface is, from 0 to 1, multiplied with the blue channel of the metallic-roughness texture.
+  metallic: f32,
+  // How rough the surface is, from 0 (a mirror) to 1, multiplied with the green channel of that texture.
+  roughness: f32,
+  // How much the occlusion texture darkens the ambient light, from 0 (not at all) to 1 (fully).
+  occlusionStrength: f32,
 }
 
 @group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
@@ -144,6 +161,10 @@ struct Flixel3dMaterial {
 @group(0) @binding(2) var<uniform> flixelMaterial: Flixel3dMaterial;
 @group(0) @binding(3) var flixelTexture: texture_2d<f32>;
 @group(0) @binding(4) var flixelSampler: sampler;
+@group(0) @binding(5) var flixelMetallicRoughnessTexture: texture_2d<f32>;
+@group(0) @binding(6) var flixelNormalTexture: texture_2d<f32>;
+@group(0) @binding(7) var flixelOcclusionTexture: texture_2d<f32>;
+@group(0) @binding(8) var flixelEmissiveTexture: texture_2d<f32>;
 
 // One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
 struct Flixel3dVertexInput {
@@ -340,6 +361,112 @@ fn flixel3d_toon_light(normal: vec3f, worldPosition: vec3f, bands: f32) -> vec3f
     total += flixel3d_to_linear(light.color) * light.intensity * amount;
   }
   return total;
+}
+
+// The physically based helpers below follow glTF's metallic-roughness model: a Cook-Torrance specular term (the GGX
+// distribution, the height-correlated Smith visibility and Schlick's Fresnel) over a Lambert diffuse term, in linear
+// light. FlixelBrdf in Java holds the same math for its unit tests.
+
+const FLIXEL3D_PI: f32 = 3.14159265;
+
+// How the tiny mirror-like facets of a surface spread around the normal (GGX, also called Trowbridge-Reitz). alpha is
+// the roughness squared: small values give a tight, bright highlight and 1 gives a wide, dim one.
+fn flixel3d_brdf_distribution(nDotH: f32, alpha: f32) -> f32 {
+  let a2 = alpha * alpha;
+  let d = nDotH * nDotH * (a2 - 1.0) + 1.0;
+  return a2 / (FLIXEL3D_PI * d * d);
+}
+
+// How much of the light the facets hide from each other on its way in and out (the height-correlated Smith-GGX
+// visibility term, which already includes the 1 / (4 * nDotL * nDotV) of the specular formula).
+fn flixel3d_brdf_visibility(nDotV: f32, nDotL: f32, alpha: f32) -> f32 {
+  let a2 = alpha * alpha;
+  let v = nDotL * sqrt(nDotV * nDotV * (1.0 - a2) + a2);
+  let l = nDotV * sqrt(nDotL * nDotL * (1.0 - a2) + a2);
+  return 0.5 / max(v + l, 0.00001);
+}
+
+// How much light a surface reflects at an angle (Schlick's Fresnel): f0 when seen head-on, rising to white at grazing
+// angles, which is why a lake mirrors the sky near the horizon.
+fn flixel3d_brdf_fresnel(f0: vec3f, vDotH: f32) -> vec3f {
+  let f = pow(1.0 - clamp(vDotH, 0.0, 1.0), 5.0);
+  return f0 + (vec3f(1.0) - f0) * f;
+}
+
+// An approximation of how much of the light that comes from every direction a surface reflects (Karis's fit of the
+// split-sum lookup table), so metals still show some ambient light without an environment map.
+fn flixel3d_brdf_ambient(f0: vec3f, roughness: f32, nDotV: f32) -> vec3f {
+  let r = roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+  let a = min(r.x * r.x, exp2(-9.28 * nDotV)) * r.x + r.y;
+  let ab = vec2f(-1.04, 1.04) * a + r.zw;
+  return f0 * ab.x + ab.y;
+}
+
+// Returns the normal of a physically based surface at a pixel: the interpolated normal, bent by the material's normal
+// map when it has one (flixelMaterial.normalScale is not 0), and turned around on back faces. The tangent comes from
+// the mesh (in.tangent) when it has tangents; otherwise it is worked out from how the position and texture coordinate
+// change between neighboring pixels, which needs no stored data but is less exact. Call it from fs_main itself, not
+// from inside an if, because it uses screen-space derivatives.
+fn flixel3d_surface_normal(in: Flixel3dVertexOutput, uv: vec2f, frontFacing: bool) -> vec3f {
+  var n = normalize(in.normal);
+  let dpx = dpdx(in.worldPosition);
+  let dpy = dpdy(in.worldPosition);
+  let duvx = dpdx(uv);
+  let duvy = dpdy(uv);
+  let sampled = textureSample(flixelNormalTexture, flixelSampler, uv).xyz * 2.0 - 1.0;
+  if (flixelMaterial.normalScale != 0.0) {
+    var t = in.tangent.xyz;
+    var w = select(1.0, -1.0, in.tangent.w < 0.0);
+    if (in.tangent.w == 0.0) {
+      let det = duvx.x * duvy.y - duvy.x * duvx.y;
+      t = (duvy.y * dpx - duvx.y * dpy) * select(1.0, -1.0, det < 0.0);
+      w = 1.0;
+    }
+    t = t - n * dot(n, t);
+    let length2 = dot(t, t);
+    if (length2 > 1e-12) {
+      t = t * inverseSqrt(length2);
+      let b = cross(n, t) * w;
+      let local = vec3f(sampled.xy * flixelMaterial.normalScale, sampled.z);
+      n = normalize(t * local.x + b * local.y + n * local.z);
+    }
+  }
+  return select(-n, n, frontFacing);
+}
+
+// Returns the linear light a physically based surface sends toward the camera: every light through the Cook-Torrance
+// specular and Lambert diffuse terms, plus the scene's ambient light (a flat color from every direction, darkened by
+// occlusion). albedo is the linear base color, and normal must be normalized. A light of intensity 1 shining straight
+// onto a white, fully rough, non-metallic surface gives the same brightness as flixel3d_light(...), because the light
+// is multiplied by pi to cancel the 1 / pi of the diffuse term.
+fn flixel3d_pbr_light(albedo: vec3f, metallic: f32, roughness: f32, normal: vec3f, worldPosition: vec3f,
+    occlusion: f32) -> vec3f {
+  let v = normalize(flixelFrame.cameraPosition - worldPosition);
+  let nDotV = max(dot(normal, v), 0.0001);
+  let perceptual = clamp(roughness, 0.045, 1.0);
+  let alpha = perceptual * perceptual;
+  let metal = clamp(metallic, 0.0, 1.0);
+  let f0 = mix(vec3f(0.04), albedo, metal);
+  let diffuseColor = albedo * (1.0 - metal);
+  var total = vec3f(0.0);
+  let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
+  for (var i = 0u; i < count; i++) {
+    let light = flixelFrame.lights[i];
+    let at = flixel3d_light_at(light, worldPosition);
+    let nDotL = dot(normal, at.xyz);
+    if (nDotL <= 0.0 || at.w <= 0.0) {
+      continue;
+    }
+    let h = normalize(at.xyz + v);
+    let nDotH = max(dot(normal, h), 0.0);
+    let f = flixel3d_brdf_fresnel(f0, dot(v, h));
+    let specular = f * flixel3d_brdf_distribution(nDotH, alpha) * flixel3d_brdf_visibility(nDotV, nDotL, alpha);
+    let diffuse = (vec3f(1.0) - f) * diffuseColor / FLIXEL3D_PI;
+    let radiance = flixel3d_to_linear(light.color) * light.intensity * at.w * FLIXEL3D_PI;
+    total += (diffuse + specular) * radiance * nDotL;
+  }
+  let ambient = flixel3d_to_linear(flixelFrame.ambient.rgb);
+  return total + ambient * (diffuseColor + flixel3d_brdf_ambient(f0, perceptual, nDotV)) * occlusion;
 }
 
 // Returns 1 where a surface turns away from the camera enough to get rim light, and 0 elsewhere. The edge is hard,

@@ -33,6 +33,7 @@ import org.flixelgdx.functional.FlixelDestroyable;
 import org.flixelgdx.graphics.FlixelGraphic;
 import org.flixelgdx.graphics.FlixelImage;
 import org.flixelgdx.graphics.FlixelTexture;
+import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -155,7 +156,7 @@ public final class FlixelModelData implements FlixelDestroyable {
       needsDefault |= primitive.material() < 0;
     }
     // glTF draws a primitive without a material as plain white.
-    defaultMaterial = needsDefault ? new FlixelMaterial(FlixelShader3d.lit()).setMetallic(1f) : null;
+    defaultMaterial = needsDefault ? FlixelMaterial.pbr(FlixelColor.WHITE).setMetallic(1f) : null;
 
     int meshCount = gltf.meshes.length;
     meshNames = new String[meshCount];
@@ -345,13 +346,12 @@ public final class FlixelModelData implements FlixelDestroyable {
 
   private static FlixelMaterial createMaterial(
       FlixelGltf.Material source, FlixelGltf gltf, FlixelTexture[] imageTextures) {
-    FlixelMaterial material = new FlixelMaterial(source.unlit() ? FlixelShader3d.unlit() : FlixelShader3d.lit());
+    FlixelMaterial material = new FlixelMaterial(source.unlit() ? FlixelShader3d.unlit() : FlixelShader3d.pbr());
     float[] c = source.color();
     material.setColor(FlixelGltf.linearToSrgb(c[0]), FlixelGltf.linearToSrgb(c[1]), FlixelGltf.linearToSrgb(c[2]),
         Math.max(0f, Math.min(1f, c[3])));
     float[] e = source.emissive();
-    material.getEmissive().set(FlixelGltf.linearToSrgb(e[0]), FlixelGltf.linearToSrgb(e[1]),
-        FlixelGltf.linearToSrgb(e[2]), 1f);
+    material.setEmissive(FlixelGltf.linearToSrgb(e[0]), FlixelGltf.linearToSrgb(e[1]), FlixelGltf.linearToSrgb(e[2]));
     material.setMetallic(source.metallic()).setRoughness(source.roughness()).setAlphaMode(source.alphaMode())
         .setAlphaCutoff(source.alphaCutoff()).setDoubleSided(source.doubleSided());
     if (source.texture() >= 0) {

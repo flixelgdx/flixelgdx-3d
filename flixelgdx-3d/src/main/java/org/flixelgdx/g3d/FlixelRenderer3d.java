@@ -45,6 +45,7 @@ import org.jetbrains.annotations.Nullable;
 import io.github.stringdotjar.jwebgpu.GpuAddressMode;
 import io.github.stringdotjar.jwebgpu.GpuBindGroup;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuBindGroupEntry;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayout;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutEntry;
@@ -203,9 +204,10 @@ public final class FlixelRenderer3d {
   private final GpuBufferDescriptor bufferDescriptor = new GpuBufferDescriptor();
   private final GpuTextureDescriptor textureDescriptor = new GpuTextureDescriptor();
   private final GpuSamplerDescriptor samplerDescriptor = new GpuSamplerDescriptor();
-  private final GpuBindGroupLayoutDescriptor layoutDescriptor = new GpuBindGroupLayoutDescriptor(5);
+  private final GpuBindGroupLayoutDescriptor layoutDescriptor =
+      new GpuBindGroupLayoutDescriptor(FlixelWgsl3d.FRAMEWORK_BINDINGS);
   private final GpuPipelineLayoutDescriptor pipelineLayoutDescriptor = new GpuPipelineLayoutDescriptor(2);
-  private final GpuBindGroupDescriptor groupDescriptor = new GpuBindGroupDescriptor(5);
+  private final GpuBindGroupDescriptor groupDescriptor = new GpuBindGroupDescriptor(FlixelWgsl3d.FRAMEWORK_BINDINGS);
   private final GpuShaderModuleDescriptor moduleDescriptor = new GpuShaderModuleDescriptor();
   private final GpuShaderSourceWGSL wgsl = new GpuShaderSourceWGSL();
   private final GpuRenderPipelineDescriptor pipelineDescriptor = new GpuRenderPipelineDescriptor();
@@ -229,6 +231,9 @@ public final class FlixelRenderer3d {
   private GpuBindGroupLayout frameworkLayout;
   @Nullable
   private FlixelTexture white;
+  // A normal map pixel that does not bend the surface, for materials without a normal map.
+  @Nullable
+  private FlixelTexture flatNormal;
   @Nullable
   private GpuRenderPassEncoder pass;
   @Nullable
@@ -761,25 +766,27 @@ public final class FlixelRenderer3d {
 
     layoutDescriptor.reset();
     layoutDescriptor.label = "flixel3d framework";
-    layoutDescriptor.entryCount = 5;
+    layoutDescriptor.entryCount = FlixelWgsl3d.FRAMEWORK_BINDINGS;
     GpuBindGroupLayoutEntry[] e = layoutDescriptor.entries;
     setUniformEntry(e[0], 0, FlixelWgsl3d.FRAME_SIZE, true);
     setUniformEntry(e[1], 1, FlixelWgsl3d.OBJECT_SIZE, true);
     setUniformEntry(e[2], 2, FlixelWgsl3d.MATERIAL_SIZE, false);
-    e[3].reset();
-    e[3].binding = 3;
-    e[3].visibility = GpuShaderStage.FRAGMENT;
-    e[3].texture.sampleType = GpuTextureSampleType.FLOAT;
-    e[3].texture.viewDimension = GpuTextureViewDimension.D2;
+    setTextureEntry(e[3], FlixelWgsl3d.TEXTURE_BINDING);
     e[4].reset();
-    e[4].binding = 4;
+    e[4].binding = FlixelWgsl3d.SAMPLER_BINDING;
     e[4].visibility = GpuShaderStage.FRAGMENT;
     e[4].sampler.type = GpuSamplerBindingType.FILTERING;
+    for (int i = 1; i < FlixelMaterial.SLOT_COUNT; i++) {
+      setTextureEntry(e[4 + i], FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i - 1);
+    }
     frameworkLayout = current.createBindGroupLayout(layoutDescriptor);
 
     FlixelImage pixel = new FlixelImage(1, 1);
     pixel.fill(0xFFFFFFFF);
     white = gpu.createTexture(pixel);
+    // (0.5, 0.5, 1) is the normal that points straight out of the surface.
+    pixel.fill(0x8080FFFF);
+    flatNormal = gpu.createTexture(pixel);
     ringBytes = INITIAL_RING_BYTES;
     createRing();
   }
@@ -814,6 +821,10 @@ public final class FlixelRenderer3d {
     if (white != null) {
       white.destroy();
       white = null;
+    }
+    if (flatNormal != null) {
+      flatNormal.destroy();
+      flatNormal = null;
     }
     lastPipeline = null;
     lastGroup = null;
@@ -1068,52 +1079,79 @@ public final class FlixelRenderer3d {
     }
     uploadColor(material);
 
-    FlixelTexture texture = material.getTexture();
-    FlixelGpuTexture gpuTexture = texture instanceof FlixelGpuTexture t && !t.isDestroyed() ? t
-        : (FlixelGpuTexture) white;
-    GpuTextureView view = gpuTexture.getView();
+    // The sampler follows the first texture the material has (usually the base color), like a sprite follows its
+    // texture's smooth flag.
+    FlixelGpuTexture primary = null;
+    for (int i = 0; i < FlixelMaterial.SLOT_COUNT && primary == null; i++) {
+      primary = gpuTextureOf(material, i);
+    }
     FlixelMaterial.TextureFilter filter = material.getFilter();
     boolean linear = (filter == FlixelMaterial.TextureFilter.LINEAR
-        || filter == FlixelMaterial.TextureFilter.DEFAULT && gpuTexture != white && gpuTexture.isSmooth())
+        || filter == FlixelMaterial.TextureFilter.DEFAULT && primary != null && primary.isSmooth())
         && (scene == null || !scene.isNearestFiltering());
     GpuSampler sampler = getSampler(linear, material.getWrapU(), material.getWrapV());
     int slot = linear ? 1 : 0;
     GpuBindGroup group = material.frameworkGroups[slot];
-    if (group == null || material.boundViews[slot] != view || material.boundSamplers[slot] != sampler
-        || material.boundRings[slot] != ring) {
+    GpuTextureView[] views = material.boundViews;
+    int first = slot * FlixelMaterial.SLOT_COUNT;
+    boolean changed = group == null || material.boundSamplers[slot] != sampler || material.boundRings[slot] != ring;
+    for (int i = 0; i < FlixelMaterial.SLOT_COUNT; i++) {
+      FlixelGpuTexture texture = gpuTextureOf(material, i);
+      if (texture == null) {
+        texture = (FlixelGpuTexture) (i == FlixelMaterial.TextureSlot.NORMAL.ordinal() ? flatNormal : white);
+      }
+      GpuTextureView view = texture.getView();
+      if (views[first + i] != view) {
+        views[first + i] = view;
+        changed = true;
+      }
+    }
+    if (changed) {
       if (group != null) {
         group.release();
       }
       groupDescriptor.reset();
       groupDescriptor.label = "flixel3d material";
       groupDescriptor.layout = frameworkLayout;
-      groupDescriptor.entryCount = 5;
-      groupDescriptor.entries[0].binding = 0;
-      groupDescriptor.entries[0].buffer = ring;
-      groupDescriptor.entries[0].offset = 0L;
-      groupDescriptor.entries[0].size = FlixelWgsl3d.FRAME_SIZE;
-      groupDescriptor.entries[1].binding = 1;
-      groupDescriptor.entries[1].buffer = ring;
-      groupDescriptor.entries[1].offset = 0L;
-      groupDescriptor.entries[1].size = FlixelWgsl3d.OBJECT_SIZE;
-      groupDescriptor.entries[2].binding = 2;
-      groupDescriptor.entries[2].buffer = material.materialBuffer;
-      groupDescriptor.entries[2].offset = 0L;
-      groupDescriptor.entries[2].size = FlixelWgsl3d.MATERIAL_SIZE;
-      groupDescriptor.entries[3].binding = 3;
-      groupDescriptor.entries[3].textureView = view;
-      groupDescriptor.entries[4].binding = 4;
-      groupDescriptor.entries[4].sampler = sampler;
+      groupDescriptor.entryCount = FlixelWgsl3d.FRAMEWORK_BINDINGS;
+      GpuBindGroupEntry[] entries = groupDescriptor.entries;
+      entries[0].binding = 0;
+      entries[0].buffer = ring;
+      entries[0].offset = 0L;
+      entries[0].size = FlixelWgsl3d.FRAME_SIZE;
+      entries[1].binding = 1;
+      entries[1].buffer = ring;
+      entries[1].offset = 0L;
+      entries[1].size = FlixelWgsl3d.OBJECT_SIZE;
+      entries[2].binding = 2;
+      entries[2].buffer = material.materialBuffer;
+      entries[2].offset = 0L;
+      entries[2].size = FlixelWgsl3d.MATERIAL_SIZE;
+      entries[3].binding = FlixelWgsl3d.TEXTURE_BINDING;
+      entries[3].textureView = views[first];
+      entries[4].binding = FlixelWgsl3d.SAMPLER_BINDING;
+      entries[4].sampler = sampler;
+      for (int i = 1; i < FlixelMaterial.SLOT_COUNT; i++) {
+        entries[4 + i].binding = FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i - 1;
+        entries[4 + i].textureView = views[first + i];
+      }
       group = device.createBindGroup(groupDescriptor);
       material.frameworkGroups[slot] = group;
-      material.boundViews[slot] = view;
       material.boundSamplers[slot] = sampler;
       material.boundRings[slot] = ring;
     }
     return group;
   }
 
-  // Writes the material uniform (base color, alpha cutoff, toon bands and rim light) when any of it changed.
+  // Returns the GPU texture in a material's slot, or null when the slot is empty or its texture was destroyed.
+  @Nullable
+  private static FlixelGpuTexture gpuTextureOf(FlixelMaterial material, int slot) {
+    FlixelTexture texture = material.getTextureAt(slot);
+    return texture instanceof FlixelGpuTexture t && !t.isDestroyed() ? t : null;
+  }
+
+  // Writes the material uniform (base color, alpha cutoff, toon bands, rim light and physically based values) when
+  // any of it changed.
   private void uploadColor(FlixelMaterial material) {
     float[] data = materialData;
     FlixelColor color = material.getColor();
@@ -1124,12 +1162,23 @@ public final class FlixelRenderer3d {
     data[4] = material.getAlphaCutoff();
     data[5] = material.getBands();
     data[6] = material.getRimWidth();
-    data[7] = 0f;
+    // Shaders skip the normal map when the scale is 0, so a material without one sends 0.
+    data[7] = gpuTextureOf(material, FlixelMaterial.TextureSlot.NORMAL.ordinal()) != null ? material.getNormalScale()
+        : 0f;
     FlixelColor rim = material.getRimColor();
     data[8] = rim.getRed();
     data[9] = rim.getGreen();
     data[10] = rim.getBlue();
     data[11] = material.getRimStrength();
+    FlixelColor emissive = material.getEmissive();
+    data[12] = emissive.getRed();
+    data[13] = emissive.getGreen();
+    data[14] = emissive.getBlue();
+    data[15] = material.getEmissiveStrength();
+    data[16] = material.getMetallic();
+    data[17] = material.getRoughness();
+    data[18] = material.getOcclusionStrength();
+    data[19] = 0f;
     float[] last = material.uploadedValues;
     if (material.colorUploaded && Arrays.equals(data, last)) {
       return;
@@ -1315,6 +1364,14 @@ public final class FlixelRenderer3d {
     attribute.format = format;
     attribute.offset = offset;
     attribute.shaderLocation = location;
+  }
+
+  private static void setTextureEntry(GpuBindGroupLayoutEntry entry, int binding) {
+    entry.reset();
+    entry.binding = binding;
+    entry.visibility = GpuShaderStage.FRAGMENT;
+    entry.texture.sampleType = GpuTextureSampleType.FLOAT;
+    entry.texture.viewDimension = GpuTextureViewDimension.D2;
   }
 
   private static void setUniformEntry(GpuBindGroupLayoutEntry entry, int binding, int size, boolean dynamic) {

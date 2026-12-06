@@ -360,6 +360,62 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void physicallyBasedMaterialsWithEveryTextureDrawWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(4, 4);
+    image.fill(0xFF8040FF);
+    FlixelTexture color = gpu.createTexture(image);
+    color.setSmooth(true);
+    image.fill(0x8080FFFF);
+    FlixelTexture normal = gpu.createTexture(image);
+    image.fill(0xFFC080FF);
+    FlixelTexture data = gpu.createTexture(image);
+    FlixelMesh plain = FlixelMesh.sphere(0.5f, 8, 4);
+    FlixelMesh tangents = FlixelMesh.sphere(0.5f, 8, 4).generateTangents();
+    FlixelMaterial full = FlixelMaterial.pbr(FlixelColor.WHITE).setMetallic(1f).setRoughness(0.3f)
+        .setTexture(color).setTexture(FlixelMaterial.TextureSlot.METALLIC_ROUGHNESS, data)
+        .setTexture(FlixelMaterial.TextureSlot.NORMAL, normal).setNormalScale(0.8f)
+        .setTexture(FlixelMaterial.TextureSlot.OCCLUSION, data).setOcclusionStrength(0.5f)
+        .setTexture(FlixelMaterial.TextureSlot.EMISSIVE, color).setEmissive(1f, 1f, 1f).setEmissiveStrength(2f);
+    FlixelMaterial[] materials = {
+        full,
+        FlixelMaterial.pbr(FlixelColor.RED),
+        FlixelMaterial.pbr(FlixelColor.GREEN).setTexture(FlixelMaterial.TextureSlot.NORMAL, normal)
+            .setDoubleSided(true).setAlphaMode(FlixelMaterial.AlphaMode.MASK),
+        FlixelMaterial.pbr(FlixelColor.BLUE).setAlphaMode(FlixelMaterial.AlphaMode.BLEND)
+            .setOutline(FlixelColor.BLACK, 0.02f),
+    };
+    for (int i = 0; i < materials.length; i++) {
+      scene.add(new FlixelModel(plain, materials[i], i - 2f, 0f, 0f));
+      scene.add(new FlixelModel(tangents, materials[i], i - 2f, 1f, 0f));
+    }
+    scene.addLight(FlixelLight.point(0f, 1f, 2f).setIntensity(5f).setRange(8f));
+    scene.addLight(FlixelLight.spot(0f, 3f, 1f, 0f, -1f, -0.3f, 10f, 30f).setIntensity(9f));
+    assertFrameIsValid();
+    assertEquals(8, renderer().getFrameDraws());
+    assertTrue(FlixelShader3d.pbr().isValid());
+    Object group = full.frameworkGroups[1];
+    assertNotNull(group, "the smooth base color texture picks linear filtering");
+    assertFrameIsValid();
+    assertSame(group, full.frameworkGroups[1], "nothing is rebuilt while nothing changes");
+    full.setTexture(FlixelMaterial.TextureSlot.OCCLUSION, null);
+    assertFrameIsValid();
+    assertNotSame(group, full.frameworkGroups[1], "a new texture rebuilds the bind group");
+
+    scene.setLinearFog(1f, 10f);
+    scene.setRetro(true);
+    assertFrameIsValid();
+    scene.setRetro(false);
+    for (FlixelMaterial material : materials) {
+      material.destroy();
+    }
+    plain.destroy();
+    tangents.destroy();
+    color.destroy();
+    normal.destroy();
+    data.destroy();
+  }
+
+  @Test
   void pipelinesAreBuiltOnceAndReusedEveryFrame() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);

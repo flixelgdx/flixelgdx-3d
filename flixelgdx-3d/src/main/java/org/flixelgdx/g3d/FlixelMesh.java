@@ -635,6 +635,7 @@ public class FlixelMesh {
   public boolean hasTangents() {
     return tangents != null;
   }
+
   /**
    * Returns the number of indices, three per triangle.
    *
@@ -713,7 +714,6 @@ public class FlixelMesh {
   public float @Nullable [] getTangents() {
     return tangents;
   }
-
 
   public int getVertexCount() {
     return vertexCount;

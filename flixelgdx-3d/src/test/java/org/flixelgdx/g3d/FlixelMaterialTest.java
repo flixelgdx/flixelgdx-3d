@@ -194,4 +194,79 @@ class FlixelMaterialTest {
     assertFalse(FlixelShader3d.toon().isDestroyed());
     assertTrue(FlixelShader3d.toon().isValid());
   }
+
+  @Test
+  void aPhysicallyBasedMaterialUsesThePbrShaderWithGltfDefaults() {
+    FlixelMaterial material = FlixelMaterial.pbr(FlixelColor.RED);
+    assertSame(FlixelShader3d.pbr(), material.getShader());
+    assertSame(FlixelShader3d.pbr(), FlixelShader3d.pbr());
+    assertTrue(FlixelShader3d.pbr().isValid());
+    assertEquals(FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY, FlixelShader3d.pbr().getFragmentEntry(), "every alpha mode works");
+    assertEquals(FlixelColor.RED.getRgba8888(), material.getColor().getRgba8888());
+    assertEquals(0f, material.getMetallic());
+    assertEquals(1f, material.getRoughness());
+    assertEquals(1f, material.getNormalScale());
+    assertEquals(1f, material.getOcclusionStrength());
+    assertEquals(1f, material.getEmissiveStrength());
+    assertEquals(FlixelColor.BLACK.getRgba8888(), material.getEmissive().getRgba8888());
+    FlixelShader3d.pbr().destroy();
+    assertTrue(FlixelShader3d.pbr().isValid(), "the shared shader only frees its GPU objects");
+  }
+
+  @Test
+  void physicallyBasedValuesCanBeChangedAndAreChecked() {
+    FlixelMaterial material = FlixelMaterial.pbr(FlixelColor.WHITE).setMetallic(1f).setRoughness(0.25f)
+        .setEmissive(1f, 0.5f, 0f).setEmissiveStrength(4f).setNormalScale(-2f).setOcclusionStrength(0.5f);
+    assertEquals(1f, material.getMetallic());
+    assertEquals(0.25f, material.getRoughness());
+    assertEquals(0.5f, material.getEmissive().getGreen(), 0.01f);
+    assertEquals(1f, material.getEmissive().getAlpha());
+    assertEquals(4f, material.getEmissiveStrength());
+    assertEquals(-2f, material.getNormalScale(), "a negative scale flips the bumps");
+    assertEquals(0.5f, material.getOcclusionStrength());
+    material.setEmissive(new FlixelColor(0f, 0f, 1f, 0.2f));
+    assertEquals(1f, material.getEmissive().getBlue(), 0.01f);
+    assertEquals(1f, material.getEmissive().getAlpha(), 0.01f, "the alpha is ignored");
+    assertThrows(IllegalArgumentException.class, () -> material.setEmissiveStrength(-1f));
+    assertThrows(IllegalArgumentException.class, () -> material.setEmissiveStrength(Float.POSITIVE_INFINITY));
+    assertThrows(IllegalArgumentException.class, () -> material.setOcclusionStrength(Float.NaN));
+    assertThrows(IllegalArgumentException.class, () -> material.setNormalScale(Float.NaN));
+    assertThrows(IllegalArgumentException.class, () -> material.setNormalScale(Float.NEGATIVE_INFINITY));
+    assertEquals(4f, material.getEmissiveStrength(), "rejected values leave the old ones");
+  }
+
+  @Test
+  void everyTextureSlotHoldsItsOwnTexture() {
+    FlixelMaterial material = FlixelMaterial.pbr(FlixelColor.WHITE);
+    FlixelMaterial.TextureSlot[] slots = FlixelMaterial.TextureSlot.values();
+    assertEquals(FlixelMaterial.SLOT_COUNT, slots.length);
+    FlixelNoopTexture[] textures = new FlixelNoopTexture[slots.length];
+    for (int i = 0; i < slots.length; i++) {
+      textures[i] = new FlixelNoopTexture(i + 1, 1);
+      assertNull(material.getTexture(slots[i]));
+      assertSame(material, material.setTexture(slots[i], textures[i]));
+    }
+    for (int i = 0; i < slots.length; i++) {
+      assertSame(textures[i], material.getTexture(slots[i]));
+      assertSame(textures[i], material.getTextureAt(i));
+    }
+    assertSame(textures[0], material.getTexture(), "the base color is the first slot");
+    material.setTexture(FlixelMaterial.TextureSlot.NORMAL, null);
+    assertNull(material.getTexture(FlixelMaterial.TextureSlot.NORMAL));
+    assertSame(textures[0], material.getTexture());
+  }
+
+  @Test
+  void aTextureLoadedIntoASlotIsHeldUntilTheMaterialLetsGoOfIt() {
+    FlixelMaterial material = FlixelMaterial.pbr(FlixelColor.WHITE)
+        .loadTexture(FlixelMaterial.TextureSlot.EMISSIVE, TestShaders.file("glow.png", ""));
+    assertNotNull(material.getTexture(FlixelMaterial.TextureSlot.EMISSIVE));
+    assertNull(material.getTexture());
+    material.loadTexture(FlixelMaterial.TextureSlot.EMISSIVE, TestShaders.file("glow2.png", ""));
+    material.setTexture(FlixelMaterial.TextureSlot.EMISSIVE, null);
+    assertNull(material.getTexture(FlixelMaterial.TextureSlot.EMISSIVE));
+    material.loadTexture(FlixelMaterial.TextureSlot.OCCLUSION, TestShaders.file("ao.png", ""));
+    material.destroy();
+    assertNull(material.getTexture(FlixelMaterial.TextureSlot.OCCLUSION));
+  }
 }

@@ -130,7 +130,7 @@ class FlixelModelDataTest {
     assertEquals(3, data.getPrimitiveCount());
     FlixelMaterial paint = data.getMaterial(0);
     assertSame(paint, data.getPrimitiveMaterial(0));
-    assertSame(FlixelShader3d.lit(), paint.getShader());
+    assertSame(FlixelShader3d.pbr(), paint.getShader());
     assertEquals(0.5f, paint.getColor().getRed(), 0.01f, "linear 0.214 is 0.5 on screen");
     assertEquals(1f, paint.getColor().getBlue(), 0.01f);
     assertEquals(0.5f, paint.getColor().getAlpha(), 0.01f, "alpha is not converted");
@@ -144,7 +144,7 @@ class FlixelModelDataTest {
     assertNull(paint.getTexture());
     assertSame(FlixelShader3d.unlit(), data.getMaterial(1).getShader());
     FlixelMaterial plain = data.getPrimitiveMaterial(2);
-    assertSame(FlixelShader3d.lit(), plain.getShader(), "a primitive without a material is plain white and lit");
+    assertSame(FlixelShader3d.pbr(), plain.getShader(), "a primitive without a material is plain white and metallic");
     assertEquals(1f, plain.getColor().getGreen());
     assertEquals(1f, plain.getMetallic());
     assertEquals("paint", data.getMaterialName(0));

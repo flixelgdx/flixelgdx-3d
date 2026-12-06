@@ -42,9 +42,9 @@ import java.util.Objects;
  *
  * <p>A shader is the recipe, and a {@link FlixelMaterial} is one dish cooked from it: several materials can share
  * one shader and still have their own color, texture and uniform values. Most games never create a shader
- * themselves, because {@link FlixelMaterial#unlit(FlixelColor)}, {@link FlixelMaterial#lit(FlixelColor)} and
- * {@link FlixelMaterial#toon(FlixelColor)} use the built-in ones ({@link #unlit()}, {@link #lit()} and
- * {@link #toon()}). Load your own from a file in a {@code shaders/3d/} folder:
+ * themselves, because {@link FlixelMaterial#unlit(FlixelColor)}, {@link FlixelMaterial#lit(FlixelColor)},
+ * {@link FlixelMaterial#toon(FlixelColor)} and {@link FlixelMaterial#pbr(FlixelColor)} use the built-in ones
+ * ({@link #unlit()}, {@link #lit()}, {@link #toon()} and {@link #pbr()}). Load your own from a file in a {@code shaders/3d/} folder:
  *
  * <pre>{@code
  * FlixelShader3d water = FlixelShader3d.load(Flixel.files.internal("shaders/3d/water.wgsl"));
@@ -101,6 +101,31 @@ public final class FlixelShader3d {
       }
       """;
 
+  private static final String PBR_SOURCE = """
+      // The built-in physically based shader, following glTF's metallic-roughness model. The base color, the
+      // metallic-roughness texture (metal in blue, roughness in green), the normal map, the occlusion texture (red)
+      // and the emissive texture are read at the same texture coordinate. The lights and the ambient light go through
+      // flixel3d_pbr_light(...) in linear space, the emissive light is added, and the result is turned back into how
+      // it appears on screen before the scene's fog is mixed in.
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+        let uv = flixel3d_texture_uv(in);
+        let base = flixel3d_base_color(uv);
+        let surface = textureSample(flixelMetallicRoughnessTexture, flixelSampler, uv);
+        let occlusionSample = textureSample(flixelOcclusionTexture, flixelSampler, uv).r;
+        let emissiveSample = textureSample(flixelEmissiveTexture, flixelSampler, uv).rgb;
+        let normal = flixel3d_surface_normal(in, uv, frontFacing);
+        let metallic = flixelMaterial.metallic * surface.b;
+        let roughness = flixelMaterial.roughness * surface.g;
+        let occlusion = 1.0 + flixelMaterial.occlusionStrength * (occlusionSample - 1.0);
+        let emissive = flixel3d_to_linear(flixelMaterial.emissive.rgb * emissiveSample) * flixelMaterial.emissive.a;
+        let light = flixel3d_pbr_light(flixel3d_to_linear(base.rgb), metallic, roughness, normal, in.worldPosition,
+            occlusion);
+        return flixel3d_apply_fog(vec4f(flixel3d_to_srgb(light + emissive), base.a), in.worldPosition);
+      }
+      """;
+
   private static final String OUTLINE_SOURCE = """
       // The built-in outline shader, the second draw of an outlined mesh (the inverted hull method). Every vertex is
       // pushed out along its normal, by flixelObject.outline.x meters and then by flixelObject.outline.y pixels of
@@ -144,6 +169,8 @@ public final class FlixelShader3d {
   private static FlixelShader3d toon;
   @Nullable
   private static FlixelShader3d outline;
+  @Nullable
+  private static FlixelShader3d pbr;
 
   @Nullable
   GpuShaderModule module;
@@ -252,6 +279,29 @@ public final class FlixelShader3d {
   }
 
   /**
+   * Returns the built-in physically based shader, shared by every physically based material.
+   *
+   * <p>It follows glTF's metallic-roughness model, the model most 3D tools export: a surface is described by its base
+   * color, how metallic it is and how rough it is, plus optional normal, occlusion and emissive maps (see
+   * {@link FlixelMaterial#pbr(FlixelColor)}). Light is reflected the way real materials reflect it (the Cook-Torrance
+   * model with the GGX distribution, the height-correlated Smith visibility and Schlick's Fresnel), so a polished
+   * metal ball shows a small, sharp highlight tinted by its color and a rough clay ball a wide, soft one. The scene's
+   * ambient color lights it from every direction, darkened by the occlusion map; reflections of the surroundings
+   * (environment maps) are not drawn.
+   *
+   * <p>The lighting happens in linear space and is turned back into how it appears on screen at the end, with no tone
+   * mapping, so light brighter than white is clipped to white. The scene's fog and retro effects still apply.
+   *
+   * @return The shared physically based shader.
+   */
+  public static @NotNull FlixelShader3d pbr() {
+    if (pbr == null) {
+      pbr = new FlixelShader3d(PBR_SOURCE, "flixel3d pbr");
+    }
+    return pbr;
+  }
+
+  /**
    * Returns the built-in outline shader, which the renderer draws a second time with for outlined meshes.
    *
    * @return The shared outline shader.
@@ -296,7 +346,7 @@ public final class FlixelShader3d {
       manager.getRenderer().forget(this);
     }
     releaseGpu();
-    if (this != unlit && this != lit && this != toon && this != outline) {
+    if (this != unlit && this != lit && this != toon && this != outline && this != pbr) {
       destroyed = true;
     }
   }

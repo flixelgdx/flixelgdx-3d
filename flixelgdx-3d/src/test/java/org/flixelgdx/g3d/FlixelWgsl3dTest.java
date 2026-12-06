@@ -80,9 +80,19 @@ class FlixelWgsl3dTest {
     assertEquals("uniform " + FlixelWgsl3d.OBJECT_SIZE + " vertex fragment", p.getProperty("framework.binding.1"));
     assertEquals("uniform " + FlixelWgsl3d.MATERIAL_SIZE + " vertex fragment",
         p.getProperty("framework.binding.2"));
-    assertEquals("texture_2d fragment", p.getProperty("framework.binding.3"));
-    assertEquals("sampler fragment", p.getProperty("framework.binding.4"));
-    assertEquals(null, p.getProperty("framework.binding.5"));
+    assertEquals("texture_2d fragment", p.getProperty("framework.binding." + FlixelWgsl3d.TEXTURE_BINDING));
+    assertEquals("sampler fragment", p.getProperty("framework.binding." + FlixelWgsl3d.SAMPLER_BINDING));
+    for (int i = 0; i < FlixelMaterial.SLOT_COUNT - 1; i++) {
+      assertEquals("texture_2d fragment",
+          p.getProperty("framework.binding." + (FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i)));
+    }
+    assertEquals(null, p.getProperty("framework.binding." + FlixelWgsl3d.FRAMEWORK_BINDINGS));
+    String[] names = { "flixelMetallicRoughnessTexture", "flixelNormalTexture", "flixelOcclusionTexture",
+        "flixelEmissiveTexture" };
+    for (int i = 0; i < names.length; i++) {
+      assertTrue(FlixelWgsl3d.PREAMBLE.contains("@group(0) @binding(" + (FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i)
+          + ") var " + names[i] + ": texture_2d<f32>;"), names[i]);
+    }
   }
 
   @Test
@@ -118,6 +128,19 @@ class FlixelWgsl3dTest {
       assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_LIGHT_" + type.name() + ": u32 = " + type.ordinal()
           + "u;"), type.name());
     }
+  }
+
+  @Test
+  void theMaterialUniformHoldsThePhysicallyBasedValuesTheRendererWrites() {
+    FlixelWgslLayout material = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dMaterial");
+    assertEquals(28, material.getOffset(material.find("normalScale")));
+    assertEquals(32, material.getOffset(material.find("rimColor")));
+    assertEquals(48, material.getOffset(material.find("emissive")));
+    assertEquals(64, material.getOffset(material.find("metallic")));
+    assertEquals(68, material.getOffset(material.find("roughness")));
+    assertEquals(72, material.getOffset(material.find("occlusionStrength")));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn " + FlixelWgsl3d.TANGENT_VERTEX_ENTRY + "("));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + FlixelWgsl3d.TANGENT_LOCATION + ") tangent: vec4f"));
   }
 
   @Test
@@ -224,7 +247,7 @@ class FlixelWgsl3dTest {
     assertEquals(20, material.getOffset(material.find("bands")));
     assertEquals(24, material.getOffset(material.find("rimWidth")));
     assertEquals(32, material.getOffset(material.find("rimColor")));
-    assertEquals(FlixelWgsl3d.MATERIAL_SIZE, 48);
+    assertEquals(80, FlixelWgsl3d.MATERIAL_SIZE);
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_toon_band(amount: f32, bands: f32) -> f32"));
     assertTrue(
         FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_toon_light(normal: vec3f, worldPosition: vec3f, bands: f32)"));

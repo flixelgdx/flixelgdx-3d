@@ -46,8 +46,12 @@ import java.util.Arrays;
  *       lights, fog and the size of the scene's color target), {@code flixelObject} (the model and normal matrices,
  *       the tint and texture coordinate transform of one draw, which sprites use to show one frame of a sheet, and
  *       the outline size of an outline draw), {@code flixelMaterial} (the base
- *       color, the alpha cutoff, and the toon bands and rim light of {@link FlixelMaterial#toon(FlixelColor)}),
- *       {@code flixelTexture} and {@code flixelSampler}.</li>
+ *       color, the alpha cutoff, the toon bands and rim light of {@link FlixelMaterial#toon(FlixelColor)}, and the
+ *       emissive color, metallic, roughness, normal scale and occlusion strength of
+ *       {@link FlixelMaterial#pbr(FlixelColor)}), {@code flixelTexture} (the base color texture),
+ *       {@code flixelSampler} (shared by every texture of the material), and {@code flixelMetallicRoughnessTexture},
+ *       {@code flixelNormalTexture}, {@code flixelOcclusionTexture} and {@code flixelEmissiveTexture}, which hold a
+ *       neutral pixel (white, or a flat normal) when the material has no such texture.</li>
  *   <li>The default vertex entry point {@value #DEFAULT_VERTEX_ENTRY}, and the helpers
  *       {@code flixel3d_base_color(uv)}, {@code flixel3d_uv(uv)}, {@code flixel3d_light(normal, worldPosition)},
  *       {@code flixel3d_toon_light(normal, worldPosition, bands)}, {@code flixel3d_toon_band(amount, bands)},
@@ -57,6 +61,11 @@ import java.util.Arrays;
  *       of it reaches a point), {@code flixel3d_range_falloff(distanceSquared, range)} and
  *       {@code flixel3d_cone_falloff(cosAngle, cosInner, cosOuter)}, which follow the falloff of
  *       {@link FlixelLight}.</li>
+ *   <li>The physically based helpers {@code flixel3d_surface_normal(in, uv, frontFacing)} (the normal, bent by the
+ *       normal map), {@code flixel3d_pbr_light(albedo, metallic, roughness, normal, worldPosition, occlusion)} (every
+ *       light and the ambient light through the Cook-Torrance model), and its terms
+ *       {@code flixel3d_brdf_distribution(...)}, {@code flixel3d_brdf_visibility(...)},
+ *       {@code flixel3d_brdf_fresnel(...)} and {@code flixel3d_brdf_ambient(...)}.</li>
  *   <li>The retro helpers {@code flixel3d_vertex_output(clip, worldPosition, normal, uv)},
  *       {@code flixel3d_snap(clip)}, {@code flixel3d_texture_uv(in)}, {@code flixel3d_dither(color, fragCoord)} and
  *       {@code flixel3d_dither_threshold(fragCoord)} (see below).</li>
@@ -167,9 +176,14 @@ public final class FlixelWgsl3d {
           //              scene's color target)
           //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint, texture transform and outline size of one
           //              draw)
-          //   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands and rim light)
-          //   binding 3: the material's texture (a white pixel when the material has none)
-          //   binding 4: the sampler (from the material's filter and wrap modes)
+          //   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands, rim light and physically
+          //              based values)
+          //   binding 3: the material's base color texture (a white pixel when the material has none)
+          //   binding 4: the sampler (from the material's filter and wrap modes), shared by every texture of the material
+          //   binding 5: the metallic-roughness texture (metal in blue, roughness in green; a white pixel when there is none)
+          //   binding 6: the normal map (a flat normal when there is none)
+          //   binding 7: the occlusion texture (in red; a white pixel when there is none)
+          //   binding 8: the emissive texture (a white pixel when there is none)
           //
           // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
           // by name from Java with FlixelMaterial.setUniform(...).
@@ -292,8 +306,20 @@ public final class FlixelWgsl3d {
             bands: f32,
             // How wide the toon rim light is, from 0 (none) to 1 (the whole surface). See flixel3d_rim(...).
             rimWidth: f32,
+            // How strongly the normal map bends the surface in its x and y directions. 0 when the material has no normal map,
+            // so shaders skip it.
+            normalScale: f32,
             // The rim light color in rgb, as it appears on screen (sRGB), and its strength in a. A strength of 0 turns it off.
             rimColor: vec4f,
+            // The light the surface gives off by itself in rgb, as it appears on screen (sRGB), and its strength in a. It is
+            // multiplied with the emissive texture.
+            emissive: vec4f,
+            // How metallic the surface is, from 0 to 1, multiplied with the blue channel of the metallic-roughness texture.
+            metallic: f32,
+            // How rough the surface is, from 0 (a mirror) to 1, multiplied with the green channel of that texture.
+            roughness: f32,
+            // How much the occlusion texture darkens the ambient light, from 0 (not at all) to 1 (fully).
+            occlusionStrength: f32,
           }
 
           @group(0) @binding(0) var<uniform> flixelFrame: Flixel3dFrame;
@@ -301,6 +327,10 @@ public final class FlixelWgsl3d {
           @group(0) @binding(2) var<uniform> flixelMaterial: Flixel3dMaterial;
           @group(0) @binding(3) var flixelTexture: texture_2d<f32>;
           @group(0) @binding(4) var flixelSampler: sampler;
+          @group(0) @binding(5) var flixelMetallicRoughnessTexture: texture_2d<f32>;
+          @group(0) @binding(6) var flixelNormalTexture: texture_2d<f32>;
+          @group(0) @binding(7) var flixelOcclusionTexture: texture_2d<f32>;
+          @group(0) @binding(8) var flixelEmissiveTexture: texture_2d<f32>;
 
           // One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
           struct Flixel3dVertexInput {
@@ -499,6 +529,112 @@ public final class FlixelWgsl3d {
             return total;
           }
 
+          // The physically based helpers below follow glTF's metallic-roughness model: a Cook-Torrance specular term (the GGX
+          // distribution, the height-correlated Smith visibility and Schlick's Fresnel) over a Lambert diffuse term, in linear
+          // light. FlixelBrdf in Java holds the same math for its unit tests.
+
+          const FLIXEL3D_PI: f32 = 3.14159265;
+
+          // How the tiny mirror-like facets of a surface spread around the normal (GGX, also called Trowbridge-Reitz). alpha is
+          // the roughness squared: small values give a tight, bright highlight and 1 gives a wide, dim one.
+          fn flixel3d_brdf_distribution(nDotH: f32, alpha: f32) -> f32 {
+            let a2 = alpha * alpha;
+            let d = nDotH * nDotH * (a2 - 1.0) + 1.0;
+            return a2 / (FLIXEL3D_PI * d * d);
+          }
+
+          // How much of the light the facets hide from each other on its way in and out (the height-correlated Smith-GGX
+          // visibility term, which already includes the 1 / (4 * nDotL * nDotV) of the specular formula).
+          fn flixel3d_brdf_visibility(nDotV: f32, nDotL: f32, alpha: f32) -> f32 {
+            let a2 = alpha * alpha;
+            let v = nDotL * sqrt(nDotV * nDotV * (1.0 - a2) + a2);
+            let l = nDotV * sqrt(nDotL * nDotL * (1.0 - a2) + a2);
+            return 0.5 / max(v + l, 0.00001);
+          }
+
+          // How much light a surface reflects at an angle (Schlick's Fresnel): f0 when seen head-on, rising to white at grazing
+          // angles, which is why a lake mirrors the sky near the horizon.
+          fn flixel3d_brdf_fresnel(f0: vec3f, vDotH: f32) -> vec3f {
+            let f = pow(1.0 - clamp(vDotH, 0.0, 1.0), 5.0);
+            return f0 + (vec3f(1.0) - f0) * f;
+          }
+
+          // An approximation of how much of the light that comes from every direction a surface reflects (Karis's fit of the
+          // split-sum lookup table), so metals still show some ambient light without an environment map.
+          fn flixel3d_brdf_ambient(f0: vec3f, roughness: f32, nDotV: f32) -> vec3f {
+            let r = roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+            let a = min(r.x * r.x, exp2(-9.28 * nDotV)) * r.x + r.y;
+            let ab = vec2f(-1.04, 1.04) * a + r.zw;
+            return f0 * ab.x + ab.y;
+          }
+
+          // Returns the normal of a physically based surface at a pixel: the interpolated normal, bent by the material's normal
+          // map when it has one (flixelMaterial.normalScale is not 0), and turned around on back faces. The tangent comes from
+          // the mesh (in.tangent) when it has tangents; otherwise it is worked out from how the position and texture coordinate
+          // change between neighboring pixels, which needs no stored data but is less exact. Call it from fs_main itself, not
+          // from inside an if, because it uses screen-space derivatives.
+          fn flixel3d_surface_normal(in: Flixel3dVertexOutput, uv: vec2f, frontFacing: bool) -> vec3f {
+            var n = normalize(in.normal);
+            let dpx = dpdx(in.worldPosition);
+            let dpy = dpdy(in.worldPosition);
+            let duvx = dpdx(uv);
+            let duvy = dpdy(uv);
+            let sampled = textureSample(flixelNormalTexture, flixelSampler, uv).xyz * 2.0 - 1.0;
+            if (flixelMaterial.normalScale != 0.0) {
+              var t = in.tangent.xyz;
+              var w = select(1.0, -1.0, in.tangent.w < 0.0);
+              if (in.tangent.w == 0.0) {
+                let det = duvx.x * duvy.y - duvy.x * duvx.y;
+                t = (duvy.y * dpx - duvx.y * dpy) * select(1.0, -1.0, det < 0.0);
+                w = 1.0;
+              }
+              t = t - n * dot(n, t);
+              let length2 = dot(t, t);
+              if (length2 > 1e-12) {
+                t = t * inverseSqrt(length2);
+                let b = cross(n, t) * w;
+                let local = vec3f(sampled.xy * flixelMaterial.normalScale, sampled.z);
+                n = normalize(t * local.x + b * local.y + n * local.z);
+              }
+            }
+            return select(-n, n, frontFacing);
+          }
+
+          // Returns the linear light a physically based surface sends toward the camera: every light through the Cook-Torrance
+          // specular and Lambert diffuse terms, plus the scene's ambient light (a flat color from every direction, darkened by
+          // occlusion). albedo is the linear base color, and normal must be normalized. A light of intensity 1 shining straight
+          // onto a white, fully rough, non-metallic surface gives the same brightness as flixel3d_light(...), because the light
+          // is multiplied by pi to cancel the 1 / pi of the diffuse term.
+          fn flixel3d_pbr_light(albedo: vec3f, metallic: f32, roughness: f32, normal: vec3f, worldPosition: vec3f,
+              occlusion: f32) -> vec3f {
+            let v = normalize(flixelFrame.cameraPosition - worldPosition);
+            let nDotV = max(dot(normal, v), 0.0001);
+            let perceptual = clamp(roughness, 0.045, 1.0);
+            let alpha = perceptual * perceptual;
+            let metal = clamp(metallic, 0.0, 1.0);
+            let f0 = mix(vec3f(0.04), albedo, metal);
+            let diffuseColor = albedo * (1.0 - metal);
+            var total = vec3f(0.0);
+            let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
+            for (var i = 0u; i < count; i++) {
+              let light = flixelFrame.lights[i];
+              let at = flixel3d_light_at(light, worldPosition);
+              let nDotL = dot(normal, at.xyz);
+              if (nDotL <= 0.0 || at.w <= 0.0) {
+                continue;
+              }
+              let h = normalize(at.xyz + v);
+              let nDotH = max(dot(normal, h), 0.0);
+              let f = flixel3d_brdf_fresnel(f0, dot(v, h));
+              let specular = f * flixel3d_brdf_distribution(nDotH, alpha) * flixel3d_brdf_visibility(nDotV, nDotL, alpha);
+              let diffuse = (vec3f(1.0) - f) * diffuseColor / FLIXEL3D_PI;
+              let radiance = flixel3d_to_linear(light.color) * light.intensity * at.w * FLIXEL3D_PI;
+              total += (diffuse + specular) * radiance * nDotL;
+            }
+            let ambient = flixel3d_to_linear(flixelFrame.ambient.rgb);
+            return total + ambient * (diffuseColor + flixel3d_brdf_ambient(f0, perceptual, nDotV)) * occlusion;
+          }
+
           // Returns 1 where a surface turns away from the camera enough to get rim light, and 0 elsewhere. The edge is hard,
           // for a toon look: with a width of 0.3, the surface is lit where its normal points more than about 73 degrees away
           // from the camera (the cosine of that angle is 1 - 0.3). A width of 0 or less gives no rim light.
@@ -574,7 +710,7 @@ public final class FlixelWgsl3d {
    */
   public static final String TANGENT_VERTEX_ENTRY = "flixel3d_vs_tangent";
 
-  /** The bind group the renderer owns (frame, object, material, texture and sampler). */
+  /** The bind group the renderer owns (frame, object, material, textures and sampler). */
   public static final int FRAMEWORK_GROUP = 0;
 
   /** The bind group a shader's own uniform struct lives in. */
@@ -599,7 +735,7 @@ public final class FlixelWgsl3d {
   public static final int OBJECT_SIZE = 176;
 
   /** The byte size of the {@code Flixel3dMaterial} uniform at binding 2 of group 0. */
-  public static final int MATERIAL_SIZE = 48;
+  public static final int MATERIAL_SIZE = 80;
 
   /** The byte size of one {@code Flixel3dLight} inside the frame uniform. */
   public static final int LIGHT_SIZE = 64;
@@ -630,6 +766,21 @@ public final class FlixelWgsl3d {
 
   /** The byte offset of the number of color steps per channel ({@code colorLevels}) inside the frame uniform. */
   public static final int COLOR_LEVELS_OFFSET = 780;
+
+  /** The binding of the base color texture in {@link #FRAMEWORK_GROUP}; the other textures follow the sampler. */
+  public static final int TEXTURE_BINDING = 3;
+
+  /** The binding of the sampler in {@link #FRAMEWORK_GROUP}, shared by every texture of a material. */
+  public static final int SAMPLER_BINDING = 4;
+
+  /**
+   * The binding of the metallic-roughness texture in {@link #FRAMEWORK_GROUP}; the normal map, occlusion and emissive
+   * textures follow it, in the order of {@link FlixelMaterial.TextureSlot}.
+   */
+  public static final int EXTRA_TEXTURE_BINDING = 5;
+
+  /** The number of bindings in {@link #FRAMEWORK_GROUP}: three uniforms, five textures and a sampler. */
+  public static final int FRAMEWORK_BINDINGS = 9;
 
   /** The byte offset of the outline size inside the object uniform. */
   public static final int OUTLINE_OFFSET = 160;
