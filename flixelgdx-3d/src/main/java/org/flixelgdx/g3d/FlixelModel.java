@@ -23,13 +23,20 @@
  */
 package org.flixelgdx.g3d;
 
+import org.flixelgdx.Flixel;
 import org.flixelgdx.FlixelSprite;
+import org.flixelgdx.asset.FlixelAsset;
+import org.flixelgdx.file.FlixelFile;
 import org.flixelgdx.g3d.math.FlixelQuaternion;
+import org.flixelgdx.math.FlixelMatrix;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
+
 /**
- * A 3D object drawn from a mesh with a material, the 3D counterpart of a {@link FlixelSprite}.
+ * A 3D object drawn from a mesh with a material, or from a whole glTF model file, the 3D counterpart of a
+ * {@link FlixelSprite}.
  *
  * <p>A sprite is a picture placed in a 2D world; a model is a shape ({@link FlixelMesh}) painted with a
  * {@link FlixelMaterial} and placed in a 3D world. Everything else comes from {@link FlixelObject3d}: position,
@@ -44,13 +51,50 @@ import org.jetbrains.annotations.Nullable;
  *
  * <p>Meshes and materials can be shared by many models, like one sheet of sprite art used by many sprites. That is
  * why {@link #destroy()} leaves them alone: destroy them yourself when no model needs them anymore.
+ *
+ * <h2>Loading a model file</h2>
+ *
+ * <p>{@link #loadModel(FlixelFile)} loads a glTF 2.0 file ({@code .glb} or {@code .gltf}), the format most 3D tools
+ * export. Like {@code loadGraphic(...)} on a sprite, the file is loaded once through {@code Flixel.assets} and shared
+ * ({@link FlixelModelData}), so a hundred trees cost one copy of the tree on the GPU.
+ *
+ * <pre>{@code
+ * FlixelModel duck = new FlixelModel().loadModel(Flixel.files.internal("models/duck.glb")).setPosition(0f, 0f, -2f);
+ * scene.add(duck);
+ *
+ * // Move one part of the model, and paint one of its meshes gold.
+ * FlixelModelNode head = duck.findNode("Head");
+ * duck.setMaterial("Beak", FlixelMaterial.lit(FlixelColor.YELLOW));
+ * }</pre>
+ *
+ * <p>A file holds a tree of nodes, each with its own transform and maybe a mesh. The model creates one
+ * {@link FlixelModelNode} per node and attaches them to itself with {@link #addChild(FlixelObject3d)}, so each node's
+ * world matrix is the model's world matrix times the node transforms above it, rebuilt only after something moved.
+ * {@link #draw3d(FlixelRenderer3d)} then draws every mesh of every node in the file's default scene with that node's
+ * world matrix. The nodes are not added to the scene: the model draws them, and they draw nothing on their own.
  */
 public class FlixelModel extends FlixelObject3d {
+
+  private static final FlixelModelNode[] NO_NODES = {};
+  private static final FlixelMaterial[] NO_MATERIALS = {};
 
   @Nullable
   private FlixelMesh mesh;
   @Nullable
   private FlixelMaterial material;
+  @Nullable
+  private FlixelModelData data;
+  @Nullable
+  private FlixelAsset<?> asset;
+  private FlixelModelNode[] nodes = NO_NODES;
+  private FlixelMaterial[] partMaterials = NO_MATERIALS;
+
+  private boolean ownsData;
+
+  /** Creates an empty model at the origin. It draws nothing until a file is loaded or a mesh and material are set. */
+  public FlixelModel() {
+    this(null, null, 0f, 0f, 0f);
+  }
 
   /**
    * Creates a model at the origin.
@@ -78,26 +122,226 @@ public class FlixelModel extends FlixelObject3d {
   }
 
   /**
-   * Draws the mesh with the material at this model's place in the world, when it is visible and has both.
+   * Loads a glTF 2.0 model file ({@code .glb} or {@code .gltf}) and shows it, replacing what the model showed before.
+   *
+   * <p>The file is loaded through {@code Flixel.assets}, keyed by its path, so loading the same file in many models
+   * reads and uploads it once. The asset manager's file resolver reads it (by default from the game's internal
+   * assets), like {@link FlixelMaterial#loadTexture(FlixelFile)}. Buffers and images that a {@code .gltf} file points
+   * to are found next to it, and image files are shared with sprites through {@code Flixel.assets}. To avoid a pause
+   * in the middle of the game, queue the file in a loading state first (see {@link FlixelModelData}).
+   *
+   * <p>glTF uses the same coordinates as this extension (y-up, right-handed, meters), so nothing is flipped or scaled.
+   * The model's own transform is kept; the nodes start with the transforms the file gives them.
+   *
+   * @param file The model file.
+   * @return This model, for chaining.
+   * @throws FlixelGltfException If the file cannot be read, is broken, or needs something that is not supported. The
+   *     message names the file and the problem.
+   */
+  public @NotNull FlixelModel loadModel(@NotNull FlixelFile file) {
+    Objects.requireNonNull(file, "The model file cannot be null.");
+    FlixelModelData.registerLoader();
+    FlixelAsset<?> handle = Flixel.assets.get(file.getPath());
+    Object content;
+    try {
+      content = handle.get();
+    } catch (IllegalStateException e) {
+      // The asset manager wraps loading errors; the glTF error inside says what is wrong with the file.
+      if (e.getCause() instanceof FlixelGltfException gltf) {
+        throw gltf;
+      }
+      throw e;
+    }
+    if (content instanceof FlixelModelData shared && !shared.isDestroyed()) {
+      handle.retain();
+      useData(shared, handle, false);
+    } else {
+      // Without a real asset manager (before the game starts, or in a headless run), the model keeps its own copy.
+      useData(FlixelModelData.load(file), null, true);
+    }
+    return this;
+  }
+
+  /**
+   * Draws this model, when it is visible: the single mesh with its material, or every mesh of the loaded file with
+   * the world matrix of the node that shows it.
    *
    * @param renderer The scene's renderer, valid only during this call.
    */
   @Override
   public void draw3d(@NotNull FlixelRenderer3d renderer) {
-    if (visible && mesh != null && material != null) {
-      renderer.drawMesh(mesh, material, getWorldMatrix());
+    if (!visible) {
+      return;
+    }
+    FlixelModelData shown = data;
+    if (shown == null) {
+      if (mesh != null && material != null) {
+        renderer.drawMesh(mesh, material, getWorldMatrix());
+      }
+      return;
+    }
+    FlixelModelNode[] all = nodes;
+    for (int i = 0; i < all.length; i++) {
+      int meshIndex = shown.getNodeMesh(i);
+      if (meshIndex < 0 || !shown.isNodeInScene(i) || !isNodeShown(shown, i)) {
+        continue;
+      }
+      FlixelMatrix world = all[i].getWorldMatrix();
+      int first = shown.getMeshFirstPrimitive(meshIndex);
+      int end = first + shown.getMeshPrimitiveCount(meshIndex);
+      for (int p = first; p < end; p++) {
+        FlixelMaterial part = partMaterials[p];
+        if (part != null) {
+          renderer.drawMesh(shown.getPrimitive(p), part, world);
+        }
+      }
     }
   }
 
   /**
+   * Returns the first node of the loaded file with the given name.
+   *
+   * @param name The node's name in the file.
+   * @return The node, or {@code null} when no file is loaded or no node has that name.
+   */
+  public @Nullable FlixelModelNode findNode(@NotNull String name) {
+    Objects.requireNonNull(name, "The node name cannot be null.");
+    for (FlixelModelNode node : nodes) {
+      if (name.equals(node.getName())) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Sets the material of the single mesh, or, when a file is loaded, draws every mesh of the file with it.
+   *
+   * @param material The material, or {@code null}. For a single mesh, {@code null} draws nothing; for a loaded file,
+   *     it goes back to the file's own materials.
+   * @return This model, for chaining.
+   */
+  public @NotNull FlixelModel setMaterial(@Nullable FlixelMaterial material) {
+    this.material = material;
+    FlixelModelData shown = data;
+    if (shown != null) {
+      for (int p = 0; p < partMaterials.length; p++) {
+        partMaterials[p] = material != null ? material : shown.getPrimitiveMaterial(p);
+      }
+    }
+    return this;
+  }
+
+  /**
+   * Draws one mesh of the loaded file with another material, in this model only.
+   *
+   * <p>Every node that shows the mesh uses the new material, for all of the mesh's primitives. Other models showing
+   * the same file are not affected.
+   *
+   * @param meshName The mesh's name in the file.
+   * @param material The material to use, or {@code null} to go back to the file's own materials.
+   * @return This model, for chaining.
+   * @throws IllegalArgumentException If no file is loaded or it has no mesh with that name.
+   */
+  public @NotNull FlixelModel setMaterial(@NotNull String meshName, @Nullable FlixelMaterial material) {
+    Objects.requireNonNull(meshName, "The mesh name cannot be null.");
+    FlixelModelData shown = data;
+    int meshIndex = shown != null ? shown.findMesh(meshName) : -1;
+    if (shown == null || meshIndex < 0) {
+      throw new IllegalArgumentException("The model has no mesh named '" + meshName + "'.");
+    }
+    int first = shown.getMeshFirstPrimitive(meshIndex);
+    int end = first + shown.getMeshPrimitiveCount(meshIndex);
+    for (int p = first; p < end; p++) {
+      partMaterials[p] = material != null ? material : shown.getPrimitiveMaterial(p);
+    }
+    return this;
+  }
+
+  /**
+   * Shows a single mesh. A loaded model file is released first, so the model goes back to drawing one mesh with
+   * {@link #getMaterial()}.
+   *
+   * @param mesh The shape to draw, or {@code null} to draw nothing until one is set.
+   * @return This model, for chaining.
+   */
+  public @NotNull FlixelModel setMesh(@Nullable FlixelMesh mesh) {
+    if (data != null) {
+      releaseData();
+    }
+    this.mesh = mesh;
+    return this;
+  }
+
+  /**
    * Cleans up this model for good. The mesh and the material are let go, but not destroyed, because other models may
-   * share them.
+   * share them. A loaded file is released (it stays loaded in {@code Flixel.assets} until it is unloaded there).
    */
   @Override
   public void destroy() {
     super.destroy();
+    releaseData();
     mesh = null;
     material = null;
+  }
+
+  @SuppressWarnings("jlint:hot-path-allocation")
+  private void useData(FlixelModelData loaded, @Nullable FlixelAsset<?> handle, boolean owned) {
+    releaseData();
+    mesh = null;
+    material = null;
+    data = loaded;
+    asset = handle;
+    ownsData = owned;
+    int count = loaded.getNodeCount();
+    FlixelModelNode[] created = new FlixelModelNode[count];
+    float[] trs = new float[10];
+    FlixelQuaternion rotation = new FlixelQuaternion();
+    for (int i = 0; i < count; i++) {
+      FlixelModelNode node = new FlixelModelNode(this, i, loaded.getNodeName(i), loaded.getNodeMesh(i));
+      loaded.getNodeTransform(i, trs);
+      node.setPosition(trs[0], trs[1], trs[2]);
+      node.setRotation(rotation.set(trs[3], trs[4], trs[5], trs[6]));
+      node.setScale(trs[7], trs[8], trs[9]);
+      created[i] = node;
+    }
+    for (int i = 0; i < count; i++) {
+      int parent = loaded.getNodeParent(i);
+      (parent >= 0 ? created[parent] : this).addChild(created[i]);
+    }
+    nodes = created;
+    FlixelMaterial[] parts = new FlixelMaterial[loaded.getPrimitiveCount()];
+    for (int p = 0; p < parts.length; p++) {
+      parts[p] = loaded.getPrimitiveMaterial(p);
+    }
+    partMaterials = parts;
+  }
+
+  private void releaseData() {
+    for (FlixelModelNode node : nodes) {
+      node.destroy();
+    }
+    nodes = NO_NODES;
+    partMaterials = NO_MATERIALS;
+    if (asset != null) {
+      asset.release();
+      asset = null;
+    }
+    if (data != null && ownsData) {
+      data.destroy();
+    }
+    data = null;
+    ownsData = false;
+  }
+
+  // A node is drawn only when it and every node above it are visible.
+  private boolean isNodeShown(FlixelModelData shown, int node) {
+    for (int i = node; i >= 0; i = shown.getNodeParent(i)) {
+      if (!nodes[i].visible) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @Override
@@ -220,21 +464,63 @@ public class FlixelModel extends FlixelObject3d {
     return this;
   }
 
+  /**
+   * Returns the number of meshes the model draws.
+   *
+   * @return The number of meshes in the loaded file, or 1 when the model shows a single mesh, or 0.
+   */
+  public int getMeshCount() {
+    return data != null ? data.getMeshCount() : mesh != null ? 1 : 0;
+  }
+
+  /**
+   * Returns the number of materials of the loaded file.
+   *
+   * @return The number of materials in the loaded file, or 1 when the model has a single material, or 0.
+   */
+  public int getMaterialCount() {
+    return data != null ? data.getMaterialCount() : material != null ? 1 : 0;
+  }
+
+  /**
+   * Returns the number of nodes of the loaded file.
+   *
+   * @return The node count, or 0 when no file is loaded.
+   */
+  public int getNodeCount() {
+    return nodes.length;
+  }
+
+  /**
+   * Returns a node of the loaded file by its index in the file.
+   *
+   * @param index The node index, from 0 to {@link #getNodeCount()} minus 1.
+   * @return The node.
+   */
+  public @NotNull FlixelModelNode getNode(int index) {
+    return nodes[index];
+  }
+
   public @Nullable FlixelMesh getMesh() {
     return mesh;
   }
 
-  public @NotNull FlixelModel setMesh(@Nullable FlixelMesh mesh) {
-    this.mesh = mesh;
-    return this;
-  }
-
+  /**
+   * Returns the material set with {@link #setMaterial(FlixelMaterial)}.
+   *
+   * @return The material of the single mesh, or the material that replaces all of a loaded file's materials, or
+   *     {@code null}.
+   */
   public @Nullable FlixelMaterial getMaterial() {
     return material;
   }
 
-  public @NotNull FlixelModel setMaterial(@Nullable FlixelMaterial material) {
-    this.material = material;
-    return this;
+  /**
+   * Returns the shared data of the loaded model file.
+   *
+   * @return The data, or {@code null} when no file is loaded.
+   */
+  public @Nullable FlixelModelData getModelData() {
+    return data;
   }
 }

@@ -82,6 +82,40 @@ class FlixelModelDataTest {
   }
 
   @Test
+  void modelsShareOneCopyOfAFileUntilItIsUnloaded() {
+    TestGltf.write(folder, "models/tri.gltf", TestGltf.utf8(TestGltf.triangle()));
+    FlixelModel first = new FlixelModel().loadModel(TestGltf.file(folder, "models/tri.gltf"));
+    FlixelModel second = new FlixelModel().loadModel(TestGltf.file(folder, "models/tri.gltf"));
+    FlixelModelData data = first.getModelData();
+    assertNotNull(data);
+    assertSame(data, second.getModelData(), "the file was loaded once");
+    FlixelAsset<?> handle = Flixel.assets.peek("models/tri.gltf");
+    assertNotNull(handle);
+    assertEquals(2, handle.getRefCount());
+    first.destroy();
+    assertEquals(1, handle.getRefCount());
+    assertFalse(data.isDestroyed(), "a released file stays loaded");
+    Flixel.assets.unload("models/tri.gltf");
+    assertTrue(data.isDestroyed());
+    assertTrue(data.getPrimitive(0).isDestroyed());
+    assertEquals(0, data.getMaterialCount());
+    assertTrue(data.getPrimitiveMaterial(0).isDestroyed());
+    data.destroy();
+  }
+
+  @Test
+  void aFileCanBeQueuedInALoadingState() {
+    TestGltf.write(folder, "models/queued.glb", TestGltf.glb(TestGltf.triangle(), null));
+    FlixelModelData.registerLoader();
+    FlixelModelData.registerLoader();
+    Flixel.assets.load("models/queued.glb");
+    Flixel.assets.finishLoading();
+    assertTrue(Flixel.assets.isLoaded("models/queued.glb"));
+    FlixelModel model = new FlixelModel().loadModel(TestGltf.file(folder, "models/queued.glb"));
+    assertSame(Flixel.assets.getRaw("models/queued.glb"), model.getModelData());
+  }
+
+  @Test
   void materialsAreConvertedToOnScreenColorsAndKeepTheirSettings() {
     String json = TestGltf.triangle().replace("\"attributes\":{\"POSITION\":0}}",
         "\"attributes\":{\"POSITION\":0},\"material\":0},{\"attributes\":{\"POSITION\":0},\"material\":1},"

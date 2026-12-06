@@ -232,6 +232,39 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void aLoadedModelWithTexturesAndSamplersDrawsWithoutValidationErrors() {
+    byte[] png = TestGltf.png(4, 4, 0xFFCC8844);
+    String image = TestGltf.base64(png).replace("application/octet-stream", "image/png");
+    String json = TestGltf.hierarchy().replace("\"attributes\":{\"POSITION\":0}}",
+        "\"attributes\":{\"POSITION\":0},\"material\":0},{\"attributes\":{\"POSITION\":0},\"material\":1},"
+            + "{\"attributes\":{\"POSITION\":0}}")
+        .replace("\"accessors\"", "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}},"
+            + "{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":1}}}],"
+            + "\"textures\":[{\"source\":0,\"sampler\":0},{\"source\":0}],"
+            + "\"samplers\":[{\"magFilter\":9728,\"wrapS\":33071,\"wrapT\":33648}],"
+            + "\"images\":[{\"uri\":\"" + image + "\"}],\"accessors\"");
+    gpu.setImageDecoder(TestGltf::decode);
+    try {
+      FlixelModel model = new FlixelModel().loadModel(TestGltf.file("models/door.gltf", TestGltf.utf8(json)));
+      FlixelModelData data = model.getModelData();
+      assertNotNull(data);
+      assertEquals(1, data.getTextureCount());
+      scene.add(model);
+      scene.add(new FlixelModel().loadModel(TestGltf.file("models/door.gltf", TestGltf.utf8(json)))
+          .setPosition(1f, 0f, 0f));
+      assertFrameIsValid();
+      assertEquals(6, renderer().getFrameDraws(), "two models, three primitives each");
+      assertTrue(data.getPrimitive(0).isUploaded());
+      model.findNode("door").rotate(0f, 1f, 0f, 45f);
+      assertFrameIsValid();
+    } finally {
+      gpu.setImageDecoder(null);
+      // Start the next test with an empty pipeline cache, as if this one never ran.
+      renderer().dispose();
+    }
+  }
+
+  @Test
   void pipelinesAreBuiltOnceAndReusedEveryFrame() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);
