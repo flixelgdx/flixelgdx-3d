@@ -366,6 +366,165 @@ class FlixelSprite3dTest {
     scene.destroy();
   }
 
+  @Test
+  void graphicsAreReleasedOnceWhenReplacedOrDestroyed() {
+    FlixelGraphic sheet = graphic(64, 32).retain().retain();
+    FlixelSprite3d sprite = new FlixelSprite3d().loadGraphic(sheet, 32, 32);
+    assertSame(sheet, sprite.getGraphic());
+    assertEquals(2, sheet.getRefCount(), "the sprite takes over a reference instead of adding one");
+
+    FlixelGraphic atlas = graphic(64, 64).retain().retain();
+    FlixelGraphic merged = graphic(32, 32).retain().retain();
+    FlixelArray<FlixelFrame> frames = new FlixelArray<>(FlixelFrame[]::new);
+    frames.add(new FlixelFrame(atlas.getTexture(), 0, 0, 16, 16));
+    sprite.loadFrames(atlas, frames);
+    assertEquals(1, sheet.getRefCount(), "the old graphic is released");
+    FlixelArray<FlixelFrame> more = new FlixelArray<>(FlixelFrame[]::new);
+    more.add(new FlixelFrame(merged.getTexture(), 0, 0, 8, 8));
+    sprite.mergeSparrowAtlas(merged, more);
+    assertSame(atlas, sprite.getGraphic(), "a merged atlas does not replace the first graphic");
+    assertEquals(2, merged.getRefCount());
+
+    FlixelGraphic next = graphic(16, 16).retain().retain();
+    sprite.loadGraphic(next);
+    assertEquals(1, atlas.getRefCount());
+    assertEquals(1, merged.getRefCount(), "a merged atlas is released when a new graphic replaces it");
+    assertNull(sprite.getAtlasRegions());
+    assertNotNull(sprite.getFrames());
+
+    sprite.destroy();
+    assertEquals(1, next.getRefCount());
+    assertNull(sprite.getGraphic());
+    assertNull(sprite.getCurrentFrame());
+    sprite.destroy();
+    assertEquals(1, next.getRefCount(), "destroying again releases nothing more");
+    assertEquals(1, atlas.getRefCount());
+    assertEquals(1, merged.getRefCount());
+    assertEquals(1, sheet.getRefCount());
+  }
+
+  @Test
+  void mergedAtlasesKeepTheirClipsAndPlayFramesFromEverySheet() {
+    FlixelTexture first = new FlixelNoopTexture(32, 32);
+    FlixelTexture second = new FlixelNoopTexture(64, 64);
+    FlixelArray<FlixelFrame> frames = new FlixelArray<>(FlixelFrame[]::new);
+    frames.add(new FlixelFrame(first, 0, 0, 16, 16));
+    frames.add(new FlixelFrame(first, 16, 0, 16, 16));
+    FlixelSprite3d bird = new FlixelSprite3d().setAntialiasing(true)
+        .loadFrames(new FlixelGraphic(Flixel.assets, "test://first", first), frames);
+    assertTrue(first.isSmooth(), "the sprite's sampling reaches its graphic");
+    bird.animation.addFromAtlas("idle", new int[] { 0, 1 }, 0.5f, true);
+
+    FlixelArray<FlixelFrame> more = new FlixelArray<>(FlixelFrame[]::new);
+    more.add(new FlixelFrame(second, 0, 0, 32, 48));
+    FlixelFrame shown = bird.getCurrentFrame();
+    bird.mergeSparrowAtlas(new FlixelGraphic(Flixel.assets, "test://second", second), more);
+    assertSame(shown, bird.getCurrentFrame(), "merging keeps the frame shown");
+    assertEquals(3, bird.getAtlasRegions().getSize());
+    assertTrue(second.isSmooth(), "a merged sheet samples like the rest of the sprite");
+    assertTrue(bird.animation.getAnimations().containsKey("idle"), "merging keeps the clips");
+
+    bird.animation.addFromAtlas("dive", new int[] { 2, 0 }, 0.5f, false);
+    bird.animation.play("dive");
+    assertSame(second, bird.getCurrentFrame().getTexture());
+    assertEquals(0.32f, bird.getWidth(), EPSILON, "an atlas clip fits the hitbox to its frame");
+    assertEquals(0.48f, bird.getHeight(), EPSILON);
+    bird.update(0.6f);
+    assertSame(first, bird.getCurrentFrame().getTexture());
+    bird.animation.play("idle");
+    assertEquals(0.16f, bird.getWidth(), EPSILON);
+    bird.setAntialiasing(false);
+    assertFalse(first.isSmooth());
+    assertFalse(second.isSmooth());
+  }
+
+  @Test
+  void anEmptyAtlasShowsNothing() {
+    FlixelSprite3d sprite = sprite(32, 32, 32, 32);
+    sprite.loadFrames(graphic(8, 8), new FlixelArray<>(FlixelFrame[]::new));
+    assertNull(sprite.getCurrentFrame());
+    assertTrue(sprite.isHitboxEmpty());
+    assertFalse(sprite.getDrawMatrix(new FlixelCamera3d(), new FlixelMatrix()));
+  }
+
+  @Test
+  void perAnimationOffsetsMoveThePictureInPixelsOfTheFrame() {
+    FlixelSprite3d hero = sprite(64, 32, 32, 32).setPixelsPerUnit(32f).setBillboard(FlixelSprite3d.Billboard.NONE)
+        .setAnchor(0f, 0f);
+    hero.animation.add("idle", new int[] { 0 }, 1, true);
+    hero.animation.add("jump", new int[] { 1 }, 1, true);
+    hero.animation.addOffset("jump", 16f, -32f);
+    hero.animation.play("jump");
+    assertEquals(16f, hero.getOffsetX());
+    assertEquals(-32f, hero.getOffsetY());
+    FlixelMatrix m = new FlixelMatrix();
+    hero.getDrawMatrix(new FlixelCamera3d(), m);
+    assertColumn(m, 3, -0.5f, -1f, 0f);
+    hero.setScale(2f);
+    hero.getDrawMatrix(new FlixelCamera3d(), m);
+    assertColumn(m, 3, -1f, -2f, 0f);
+    hero.animation.play("idle");
+    assertEquals(0f, hero.getOffsetX(), "a clip without an offset resets it");
+    assertEquals(0f, hero.getOffsetY());
+  }
+
+  @Test
+  void fittingTheHitboxToTheFrameUpdatesIt() {
+    FlixelSprite3d hero = sprite(64, 32, 32, 32);
+    hero.setScale(3f);
+    assertEquals(0.32f, hero.getWidth(), EPSILON);
+    hero.fitHitboxToFrame();
+    assertEquals(0.96f, hero.getWidth(), EPSILON);
+    assertEquals(0.96f, hero.getHeight(), EPSILON);
+    hero.setHitbox(0.1f, 0.1f, 0.1f);
+    hero.animation.add("walk", new int[] { 0, 1 }, 1, true);
+    hero.animation.play("walk");
+    assertEquals(0.1f, hero.getWidth(), EPSILON, "grid clips keep a customized hitbox, like in 2D");
+  }
+
+  @Test
+  void centeringPutsThePictureOnTheHitbox() {
+    FlixelSprite3d hero = sprite(32, 32, 32, 32).setPixelsPerUnit(1f).setBillboard(FlixelSprite3d.Billboard.NONE)
+        .setAnchor(0f, 0f).updateHitbox();
+    hero.animation.centerOffsets();
+    assertEquals(0f, hero.getOffsetX(), EPSILON, "a hitbox from updateHitbox() already surrounds the picture");
+    assertEquals(0f, hero.getOffsetY(), EPSILON);
+
+    hero.setHitbox(16f, 16f, 16f, 8f, 8f, 0f);
+    hero.animation.centerOffsets();
+    assertEquals(8f, hero.getOffsetX(), EPSILON);
+    assertEquals(-8f, hero.getOffsetY(), EPSILON);
+    assertPictureCenteredOnHitbox(hero);
+    assertEquals(0f, hero.getX(), "the position does not move without adjustPosition");
+
+    hero.setAnchor(0.5f, 0f).setScale(2f).setPosition(1f, 2f, 3f).setHitbox(8f, 24f, 8f, 10f, -4f, 0f);
+    hero.setOffset(5f, 5f);
+    FlixelMatrix m = new FlixelMatrix();
+    hero.getDrawMatrix(new FlixelCamera3d(), m);
+    float beforeX = m.val[12];
+    float beforeY = m.val[13];
+    hero.animation.centerOffsets(true);
+    hero.getDrawMatrix(new FlixelCamera3d(), m);
+    assertEquals(beforeX, m.val[12], EPSILON, "the picture stays where it was");
+    assertEquals(beforeY, m.val[13], EPSILON);
+    assertPictureCenteredOnHitbox(hero);
+
+    hero.setScale(0f, 1f, 1f).setOffset(1f, 2f);
+    hero.centerOnFrame(hero.getCurrentFrame(), true);
+    assertEquals(1f, hero.getOffsetX(), "nothing changes while a scale is zero");
+    assertEquals(2f, hero.getOffsetY());
+  }
+
+  private static void assertPictureCenteredOnHitbox(FlixelSprite3d sprite) {
+    FlixelMatrix m = new FlixelMatrix();
+    assertTrue(sprite.getDrawMatrix(new FlixelCamera3d(), m));
+    FlixelBox3 box = sprite.getHitbox(new FlixelBox3());
+    float centerX = m.val[12] + 0.5f * (m.val[0] + m.val[4]);
+    float centerY = m.val[13] + 0.5f * (m.val[1] + m.val[5]);
+    assertEquals(0.5f * (box.getMinX() + box.getMaxX()), centerX, EPSILON, "picture center x");
+    assertEquals(0.5f * (box.getMinY() + box.getMaxY()), centerY, EPSILON, "picture center y");
+  }
+
   private static void assertArrayClose(float[] expected, float[] actual) {
     for (int i = 0; i < expected.length; i++) {
       assertEquals(expected[i], actual[i], EPSILON, "index " + i);
