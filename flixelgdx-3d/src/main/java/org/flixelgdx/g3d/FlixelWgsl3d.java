@@ -41,8 +41,9 @@ import java.util.Arrays;
  *   <li>{@code Flixel3dVertexInput} and {@code Flixel3dVertexOutput}, the structs that carry a vertex (position,
  *       normal and texture coordinate) through the pipeline.</li>
  *   <li>Bind group 0, owned by the renderer: {@code flixelFrame} (camera matrices, camera position, ambient color,
- *       lights and fog), {@code flixelObject} (the model and normal matrices, and the tint and texture coordinate
- *       transform of one draw, which sprites use to show one frame of a sheet), {@code flixelMaterial} (the base
+ *       lights, fog and the size of the scene's color target), {@code flixelObject} (the model and normal matrices,
+ *       the tint and texture coordinate transform of one draw, which sprites use to show one frame of a sheet, and
+ *       the outline size of an outline draw), {@code flixelMaterial} (the base
  *       color, the alpha cutoff, and the toon bands and rim light of {@link FlixelMaterial#toon(FlixelColor)}),
  *       {@code flixelTexture} and {@code flixelSampler}.</li>
  *   <li>The default vertex entry point {@value #DEFAULT_VERTEX_ENTRY}, and the helpers
@@ -132,8 +133,10 @@ public final class FlixelWgsl3d {
           // build if the two ever differ.
           //
           // Bind group 0 belongs to the renderer and is bound for every draw:
-          //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights and fog)
-          //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint and texture transform of one draw)
+          //   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights, fog and the size of the
+          //              scene's color target)
+          //   binding 1: Flixel3dObject uniform (the model and normal matrices, tint, texture transform and outline size of one
+          //              draw)
           //   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands and rim light)
           //   binding 3: the material's texture (a white pixel when the material has none)
           //   binding 4: the sampler (from the material's filter and wrap modes)
@@ -208,6 +211,8 @@ public final class FlixelWgsl3d {
             fogEnd: f32,
             // How quickly exponential fog thickens, per meter.
             fogDensity: f32,
+            // The size of the scene's color target in pixels, such as vec2f(320.0, 240.0) for a fixed low resolution.
+            resolution: vec2f,
           }
 
           // Everything that belongs to the object being drawn.
@@ -222,6 +227,9 @@ public final class FlixelWgsl3d {
             uvU: vec4f,
             // The second row of the texture coordinate transform: v = dot(uvV.xyz, vec3f(uv, 1.0)).
             uvV: vec4f,
+            // How far the outline draw of a mesh pushes its vertices out: x in meters, y in pixels of the color target. Both
+            // are 0 in every other draw. In an outline draw, tint holds the outline color.
+            outline: vec4f,
           }
 
           // The material settings every material has.
@@ -395,10 +403,10 @@ public final class FlixelWgsl3d {
   public static final String ALPHA_MODE_CONSTANT = "flixel3d_alpha_mode";
 
   /** The byte size of the {@code Flixel3dFrame} uniform at binding 0 of group 0. */
-  public static final int FRAME_SIZE = 768;
+  public static final int FRAME_SIZE = 784;
 
   /** The byte size of the {@code Flixel3dObject} uniform at binding 1 of group 0. */
-  public static final int OBJECT_SIZE = 160;
+  public static final int OBJECT_SIZE = 176;
 
   /** The byte size of the {@code Flixel3dMaterial} uniform at binding 2 of group 0. */
   public static final int MATERIAL_SIZE = 48;
@@ -408,6 +416,12 @@ public final class FlixelWgsl3d {
 
   /** The byte offset of the fog color inside the frame uniform; the fog mode, start, end and density follow it. */
   public static final int FOG_OFFSET = 736;
+
+  /** The byte offset of the size of the scene's color target inside the frame uniform. */
+  public static final int RESOLUTION_OFFSET = 768;
+
+  /** The byte offset of the outline size inside the object uniform. */
+  public static final int OUTLINE_OFFSET = 160;
 
   /** The byte offset of the first light inside the frame uniform. */
   public static final int LIGHTS_OFFSET = 224;

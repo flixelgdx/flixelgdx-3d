@@ -42,6 +42,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import io.github.stringdotjar.jwebgpu.GpuAddressMode;
+import io.github.stringdotjar.jwebgpu.GpuBindGroup;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayout;
 import io.github.stringdotjar.jwebgpu.GpuBindGroupLayoutDescriptor;
@@ -138,6 +139,18 @@ public final class FlixelRenderer3d {
   /** The per-draw extras: a tint (red, green, blue, alpha), then the two rows of the texture coordinate transform. */
   static final int EXTRA_FLOATS = 10;
 
+  /** Culls back faces, the usual case: only the outside of a closed mesh is drawn. */
+  static final int CULL_BACK = 0;
+
+  /** Culls nothing, for double-sided materials. */
+  static final int CULL_NONE = 1;
+
+  /** Culls front faces, for the inverted hull of an outline. */
+  static final int CULL_FRONT = 2;
+
+  /** An outline that is always off, for draws that never get one, such as 3D sprites. */
+  static final FlixelOutline NO_OUTLINE = new FlixelOutline();
+
   private static final long INITIAL_RING_BYTES = 256L << 10;
   private static final long MAX_RING_BYTES = 64L << 20;
   private static final int FRAME_INTS = FlixelWgsl3d.FRAME_SIZE / 4;
@@ -145,6 +158,9 @@ public final class FlixelRenderer3d {
   private static final int LIGHT_INTS = FlixelWgsl3d.LIGHT_SIZE / 4;
   private static final int LIGHTS_START = FlixelWgsl3d.LIGHTS_OFFSET / 4;
   private static final int FOG_START = FlixelWgsl3d.FOG_OFFSET / 4;
+  private static final int RESOLUTION_START = FlixelWgsl3d.RESOLUTION_OFFSET / 4;
+  private static final int OUTLINE_START = FlixelWgsl3d.OUTLINE_OFFSET / 4;
+  private static final int CULL_MODES = 3;
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int WRAP_MODES = 3;
   private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
@@ -166,6 +182,7 @@ public final class FlixelRenderer3d {
   private final int[] objectData = new int[OBJECT_INTS];
   private final float[] materialData = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
   private final int[] dynamicOffsets = new int[2];
+  private final float[] outlineExtras = new float[EXTRA_FLOATS];
   // One sampler per filter (nearest, linear) and wrap mode on each axis, created the first time a material needs it.
   private final GpuSampler[] samplers = new GpuSampler[2 * WRAP_MODES * WRAP_MODES];
   private final GpuLimits limits = new GpuLimits();
@@ -201,6 +218,9 @@ public final class FlixelRenderer3d {
   private GpuRenderPassEncoder pass;
   @Nullable
   private GpuRenderPipeline lastPipeline;
+  // The framework bind group of the last draw recorded, which its outline draw reuses.
+  @Nullable
+  private GpuBindGroup lastGroup;
   @Nullable
   private FlixelScene3d scene;
   @Nullable
@@ -221,6 +241,7 @@ public final class FlixelRenderer3d {
   private int uniformAlignment = 256;
   private int drawCount;
   private int culledCount;
+  private int outlineCount;
   private int frameDraws;
 
   private boolean recording;
@@ -305,24 +326,57 @@ public final class FlixelRenderer3d {
    */
   public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world,
       boolean mirrored) {
-    submit(mesh, material, world, mirrored, PLAIN_EXTRAS);
+    submit(mesh, material, world, mirrored, PLAIN_EXTRAS, null);
   }
 
   /**
-   * Draws a mesh like {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean)}, with a tint and a
-   * texture coordinate transform for this draw only.
+   * Draws a mesh like {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean)}, with an outline that
+   * replaces the material's own.
+   *
+   * <p>When the outline is on (and the material does not blend), the mesh is drawn a second time right after itself
+   * as an inverted hull (see {@link FlixelOutline}): with the built-in outline shader, front faces culled instead of
+   * back faces (swapped for mirrored meshes), and the material's alpha mode, texture and bind group. With frustum
+   * culling, an outline in meters grows the mesh's box by its thickness before the test, so an outline that peeks
+   * into view is not cut off. {@link FlixelModel} passes its own outline here.
+   *
+   * @param mesh The shape to draw.
+   * @param material How its surface looks.
+   * @param world The matrix that places the mesh in the world. It is copied, so it may be changed right after this
+   *     call.
+   * @param mirrored {@code true} when {@code world} has a negative determinant.
+   * @param outline The outline to draw, or {@code null} to draw the material's ({@link FlixelMaterial#getOutline()}).
+   *     An outline that is off draws none, even when the material has one.
+   */
+  public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world,
+      boolean mirrored, @Nullable FlixelOutline outline) {
+    submit(mesh, material, world, mirrored, PLAIN_EXTRAS, outline);
+  }
+
+  /**
+   * Draws a mesh like {@link #drawMesh(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean, FlixelOutline)}, with a
+   * tint and a texture coordinate transform for this draw only.
    *
    * @param extras {@value #EXTRA_FLOATS} floats: the tint (red, green, blue, alpha), then the rows {@code (a, b, c)}
    *     of {@code u = a * u + b * v + c} and of the same for {@code v}. They are copied.
+   * @param outline The outline, or {@code null} for the material's own.
    */
-  void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras) {
+  void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
+      @Nullable FlixelOutline outline) {
     drawCount++;
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()) {
       return;
     }
     boolean blended = material.getAlphaMode() == FlixelMaterial.AlphaMode.BLEND;
+    FlixelOutline line = outline != null ? outline : material.getOutline();
+    // A blended surface would show its hull through itself, so it never gets an outline.
+    boolean outlined = !blended && line.isEnabled();
     if (frustum != null || blended) {
       mesh.getBounds().transform(world, worldBox);
+      if (outlined && !line.isPixels() && !worldBox.isEmpty()) {
+        float t = line.getThickness();
+        worldBox.set(worldBox.getMinX() - t, worldBox.getMinY() - t, worldBox.getMinZ() - t, worldBox.getMaxX() + t,
+            worldBox.getMaxY() + t, worldBox.getMaxZ() + t);
+      }
       if (frustum != null && frustum.testBox(worldBox) == FlixelFrustum.Result.OUTSIDE) {
         culledCount++;
         return;
@@ -330,32 +384,95 @@ public final class FlixelRenderer3d {
     }
     if (blended) {
       keepBlended(mesh, material, world, mirrored, extras);
-    } else {
-      record(mesh, material, world, mirrored, extras, 0);
+      return;
+    }
+    boolean drawn = record(mesh, material, world, mirrored, extras, 0);
+    if (outlined) {
+      outlineCount++;
+      if (drawn) {
+        recordOutline(mesh, material, world, mirrored, extras, line);
+      }
     }
   }
 
-  /** Records one draw into the open pass, or only logs it when no pass is being recorded. */
-  private void record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
-      int extrasAt) {
+  /**
+   * Records one draw into the open pass, or only logs it when no pass is being recorded.
+   *
+   * @return {@code true} when a draw command was recorded.
+   */
+  private boolean record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
+      float[] extras, int extrasAt) {
     if (drawLog != null) {
       drawLog.add(material);
     }
     if (!recording) {
-      return;
+      return false;
     }
     FlixelShader3d shader = material.getShader();
     if (!shader.isValid() || !prepareShader(shader)) {
-      return;
+      return false;
     }
     if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
-      return;
+      return false;
     }
-    GpuRenderPipeline pipeline = getPipeline(shader, material.isDoubleSided(), mirrored, material.getAlphaMode());
+    int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
+    GpuRenderPipeline pipeline = getPipeline(shader, cull, mirrored, material.getAlphaMode());
     if (pipeline == null || !prepareMaterial(material, shader)) {
+      return false;
+    }
+    writeObject(world, extras, extrasAt, 0f, 0f);
+    long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
+    if (objectOffset < 0L) {
+      overflow();
+      return false;
+    }
+    queue.writeBuffer(ring, objectOffset, objectData, 0, OBJECT_INTS);
+    if (pipeline != lastPipeline) {
+      pass.setPipeline(pipeline);
+      lastPipeline = pipeline;
+    }
+    dynamicOffsets[0] = (int) frameOffset;
+    dynamicOffsets[1] = (int) objectOffset;
+    lastGroup = material.frameworkGroup;
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 2);
+    if (material.shaderGroup != null) {
+      pass.setBindGroup(FlixelWgsl3d.SHADER_GROUP, material.shaderGroup);
+    }
+    GpuBuffer vertices = mesh.getVertexBuffer();
+    GpuBuffer indices = mesh.getIndexBuffer();
+    pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
+    pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
+    pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
+    frameDraws++;
+    return true;
+  }
+
+  /**
+   * Records the outline of the draw that was just recorded: the same mesh, still bound, drawn again as an inverted
+   * hull with the built-in outline shader, front faces culled, and the outline's color and thickness in its object
+   * uniform.
+   */
+  private void recordOutline(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
+      float[] extras, FlixelOutline line) {
+    FlixelShader3d hull = FlixelShader3d.outline();
+    if (!hull.isValid() || !prepareShader(hull)) {
       return;
     }
-    writeObject(world, extras, extrasAt);
+    GpuRenderPipeline pipeline = getPipeline(hull, CULL_FRONT, mirrored, material.getAlphaMode());
+    if (pipeline == null) {
+      return;
+    }
+    // The outline color takes the place of the tint; the texture coordinate transform stays, so cut-outs match.
+    float[] lineExtras = outlineExtras;
+    System.arraycopy(extras, 0, lineExtras, 0, EXTRA_FLOATS);
+    FlixelColor color = line.getColor();
+    lineExtras[0] = color.getRed();
+    lineExtras[1] = color.getGreen();
+    lineExtras[2] = color.getBlue();
+    lineExtras[3] = color.getAlpha();
+    float thickness = line.getThickness();
+    boolean pixels = line.isPixels();
+    writeObject(world, lineExtras, 0, pixels ? 0f : thickness, pixels ? thickness : 0f);
     long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
     if (objectOffset < 0L) {
       overflow();
@@ -368,14 +485,9 @@ public final class FlixelRenderer3d {
     }
     dynamicOffsets[0] = (int) frameOffset;
     dynamicOffsets[1] = (int) objectOffset;
-    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, material.frameworkGroup, dynamicOffsets, 2);
-    if (material.shaderGroup != null) {
-      pass.setBindGroup(FlixelWgsl3d.SHADER_GROUP, material.shaderGroup);
-    }
-    GpuBuffer vertices = mesh.getVertexBuffer();
-    GpuBuffer indices = mesh.getIndexBuffer();
-    pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
-    pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
+    // The outline shader has no bind group 1 of its own, and the vertex and index buffers of the mesh are still
+    // bound from the draw before, so only group 0 changes.
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 2);
     pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
     frameDraws++;
   }
@@ -480,6 +592,7 @@ public final class FlixelRenderer3d {
     eyeZ = eye[FlixelMatrix.M23];
     drawCount = 0;
     culledCount = 0;
+    outlineCount = 0;
     blendCount = 0;
   }
 
@@ -547,7 +660,8 @@ public final class FlixelRenderer3d {
     }
     for (int i = 0; i < count; i++) {
       int at = order[i];
-      record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at], blendExtras, at * EXTRA_FLOATS);
+      record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at], blendExtras,
+          at * EXTRA_FLOATS);
     }
   }
 
@@ -588,10 +702,12 @@ public final class FlixelRenderer3d {
    */
   void forget(@NotNull FlixelShader3d shader) {
     for (FlixelMaterial.AlphaMode mode : ALPHA_MODES) {
-      for (int flags = 0; flags < 4; flags++) {
-        GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, (flags & 1) != 0, (flags & 2) != 0, mode));
-        if (removed != null) {
-          removed.release();
+      for (int cull = 0; cull < CULL_MODES; cull++) {
+        for (int mirrored = 0; mirrored < 2; mirrored++) {
+          GpuRenderPipeline removed = pipelines.remove(pipelineKey(shader, cull, mirrored == 1, mode));
+          if (removed != null) {
+            removed.release();
+          }
         }
       }
     }
@@ -672,6 +788,7 @@ public final class FlixelRenderer3d {
       white = null;
     }
     lastPipeline = null;
+    lastGroup = null;
   }
 
   private void growRing() {
@@ -761,7 +878,7 @@ public final class FlixelRenderer3d {
     shader.pipelineLayout = device.createPipelineLayout(pipelineLayoutDescriptor);
     shader.generation = generation;
     builtShaders.add(shader);
-    GpuRenderPipeline first = getPipeline(shader, false, false, FlixelMaterial.AlphaMode.OPAQUE);
+    GpuRenderPipeline first = getPipeline(shader, CULL_BACK, false, FlixelMaterial.AlphaMode.OPAQUE);
     device.popErrorScope(GpuCallbackMode.ALLOW_SPONTANEOUS, (status, type, message) -> {
       if (status == GpuPopErrorScopeStatus.SUCCESS && type != null && type != GpuErrorType.NO_ERROR) {
         shader.fail("the GPU rejected it: " + message);
@@ -771,9 +888,9 @@ public final class FlixelRenderer3d {
   }
 
   @Nullable
-  private GpuRenderPipeline getPipeline(FlixelShader3d shader, boolean doubleSided, boolean mirrored,
+  private GpuRenderPipeline getPipeline(FlixelShader3d shader, int cull, boolean mirrored,
       FlixelMaterial.AlphaMode mode) {
-    long key = pipelineKey(shader, doubleSided, mirrored, mode);
+    long key = pipelineKey(shader, cull, mirrored, mode);
     GpuRenderPipeline found = pipelines.get(key);
     if (found != null) {
       return found;
@@ -787,7 +904,7 @@ public final class FlixelRenderer3d {
     pipelineDescriptor.layout = shader.pipelineLayout;
     pipelineDescriptor.vertex.module = shader.module;
     pipelineDescriptor.vertex.entryPoint = shader.getVertexEntry();
-    pipelineDescriptor.primitive.cullMode = doubleSided ? GpuCullMode.NONE : GpuCullMode.BACK;
+    pipelineDescriptor.primitive.cullMode = cullMode(cull);
     pipelineDescriptor.primitive.frontFace = mirrored ? GpuFrontFace.CW : GpuFrontFace.CCW;
     boolean blend = mode == FlixelMaterial.AlphaMode.BLEND;
     depthState.depthWriteEnabled = writesDepth(mode) ? GpuOptionalBool.TRUE : GpuOptionalBool.FALSE;
@@ -815,19 +932,51 @@ public final class FlixelRenderer3d {
   }
 
   /**
-   * Builds the number a pipeline is cached under: the shader, the vertex layout, the color and depth formats, the
-   * culling mode, the winding of front faces (clockwise for mirrored meshes) and the alpha mode (which decides the
-   * blend state and the depth write), each in its own bits.
+   * Returns the GPU culling mode of one of the {@code CULL_} values.
+   *
+   * @param cull {@link #CULL_BACK}, {@link #CULL_NONE} or {@link #CULL_FRONT}.
+   * @return The matching culling mode.
+   */
+  static GpuCullMode cullMode(int cull) {
+    return switch (cull) {
+      case CULL_NONE -> GpuCullMode.NONE;
+      case CULL_FRONT -> GpuCullMode.FRONT;
+      default -> GpuCullMode.BACK;
+    };
+  }
+
+  /**
+   * Builds the number a pipeline of an ordinary draw is cached under, culling back faces unless the material is
+   * double-sided.
    */
   static long pipelineKey(FlixelShader3d shader, boolean doubleSided, boolean mirrored, FlixelMaterial.AlphaMode mode) {
+    return pipelineKey(shader, doubleSided ? CULL_NONE : CULL_BACK, mirrored, mode);
+  }
+
+  /**
+   * Builds the number a pipeline is cached under: the shader, the vertex layout, the color and depth formats, the
+   * culling mode (back, none, or front for outlines), the winding of front faces (clockwise for mirrored meshes) and
+   * the alpha mode (which decides the blend state and the depth write), each in its own bits.
+   */
+  static long pipelineKey(FlixelShader3d shader, int cull, boolean mirrored, FlixelMaterial.AlphaMode mode) {
     long key = shader.getId();
     // There is one vertex layout today (id 0); its bits are kept free for the layouts of later mesh kinds.
     key = (key << 8) | 0L;
     key = (key << 8) | COLOR_FORMAT.ordinal();
     key = (key << 8) | DEPTH_FORMAT.ordinal();
-    key = (key << 1) | (doubleSided ? 1L : 0L);
+    key = (key << 2) | cull;
     key = (key << 1) | (mirrored ? 1L : 0L);
     return (key << 2) | mode.ordinal();
+  }
+
+  /**
+   * Returns whether a pipeline was built for a key.
+   *
+   * @param key A key from {@link #pipelineKey(FlixelShader3d, int, boolean, FlixelMaterial.AlphaMode)}.
+   * @return {@code true} when the pipeline is in the cache.
+   */
+  boolean hasPipeline(long key) {
+    return pipelines.containsKey(key);
   }
 
   /**
@@ -1004,6 +1153,10 @@ public final class FlixelRenderer3d {
     frameData[FOG_START + 5] = Float.floatToRawIntBits(target.getFogStart());
     frameData[FOG_START + 6] = Float.floatToRawIntBits(target.getFogEnd());
     frameData[FOG_START + 7] = Float.floatToRawIntBits(target.getFogDensity());
+    frameData[RESOLUTION_START] = Float.floatToRawIntBits(target.getTargetWidth());
+    frameData[RESOLUTION_START + 1] = Float.floatToRawIntBits(target.getTargetHeight());
+    frameData[RESOLUTION_START + 2] = 0;
+    frameData[RESOLUTION_START + 3] = 0;
   }
 
   private static int kindOf(FlixelLight.Type type) {
@@ -1012,7 +1165,7 @@ public final class FlixelRenderer3d {
     };
   }
 
-  private void writeObject(FlixelMatrix world, float[] extras, int at) {
+  private void writeObject(FlixelMatrix world, float[] extras, int at, float outlineMeters, float outlinePixels) {
     putMatrix(objectData, 0, world);
     // The normal matrix is the inverse transpose of the model matrix, so normals stay at right angles to surfaces
     // that were stretched. Each of its three columns takes four slots in a uniform.
@@ -1035,6 +1188,10 @@ public final class FlixelRenderer3d {
       }
       objectData[32 + row * 4 + 3] = 0;
     }
+    objectData[OUTLINE_START] = Float.floatToRawIntBits(outlineMeters);
+    objectData[OUTLINE_START + 1] = Float.floatToRawIntBits(outlinePixels);
+    objectData[OUTLINE_START + 2] = 0;
+    objectData[OUTLINE_START + 3] = 0;
   }
 
   private static void putMatrix(int[] out, int at, FlixelMatrix matrix) {
@@ -1093,6 +1250,15 @@ public final class FlixelRenderer3d {
    */
   public int getCulledCount() {
     return culledCount;
+  }
+
+  /**
+   * Returns how many outlines the scene being drawn (or the last one) asked for, drawn or not.
+   *
+   * @return The number of meshes that were outlined.
+   */
+  int getOutlineCount() {
+    return outlineCount;
   }
 
   /**

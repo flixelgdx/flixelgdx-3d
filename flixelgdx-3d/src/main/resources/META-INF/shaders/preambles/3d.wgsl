@@ -6,8 +6,10 @@
 // build if the two ever differ.
 //
 // Bind group 0 belongs to the renderer and is bound for every draw:
-//   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights and fog)
-//   binding 1: Flixel3dObject uniform (the model and normal matrices, tint and texture transform of one draw)
+//   binding 0: Flixel3dFrame uniform (camera matrices, camera position, ambient color, lights, fog and the size of the
+//              scene's color target)
+//   binding 1: Flixel3dObject uniform (the model and normal matrices, tint, texture transform and outline size of one
+//              draw)
 //   binding 2: Flixel3dMaterial uniform (the material's base color, alpha cutoff, toon bands and rim light)
 //   binding 3: the material's texture (a white pixel when the material has none)
 //   binding 4: the sampler (from the material's filter and wrap modes)
@@ -82,6 +84,8 @@ struct Flixel3dFrame {
   fogEnd: f32,
   // How quickly exponential fog thickens, per meter.
   fogDensity: f32,
+  // The size of the scene's color target in pixels, such as vec2f(320.0, 240.0) for a fixed low resolution.
+  resolution: vec2f,
 }
 
 // Everything that belongs to the object being drawn.
@@ -96,6 +100,9 @@ struct Flixel3dObject {
   uvU: vec4f,
   // The second row of the texture coordinate transform: v = dot(uvV.xyz, vec3f(uv, 1.0)).
   uvV: vec4f,
+  // How far the outline draw of a mesh pushes its vertices out: x in meters, y in pixels of the color target. Both
+  // are 0 in every other draw. In an outline draw, tint holds the outline color.
+  outline: vec4f,
 }
 
 // The material settings every material has.

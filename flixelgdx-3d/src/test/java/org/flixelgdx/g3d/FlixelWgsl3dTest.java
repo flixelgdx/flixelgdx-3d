@@ -120,7 +120,7 @@ class FlixelWgsl3dTest {
     assertEquals(FlixelWgsl3d.FOG_OFFSET + 20, frame.getOffset(frame.find("fogStart")));
     assertEquals(FlixelWgsl3d.FOG_OFFSET + 24, frame.getOffset(frame.find("fogEnd")));
     assertEquals(FlixelWgsl3d.FOG_OFFSET + 28, frame.getOffset(frame.find("fogDensity")));
-    assertEquals(FlixelWgsl3d.FRAME_SIZE, FlixelWgsl3d.FOG_OFFSET + 32);
+    assertEquals(FlixelWgsl3d.RESOLUTION_OFFSET, FlixelWgsl3d.FOG_OFFSET + 32);
     assertEquals(FlixelWgsl3d.LIGHTS_OFFSET + FlixelWgsl3d.MAX_LIGHTS * FlixelWgsl3d.LIGHT_SIZE,
         FlixelWgsl3d.FOG_OFFSET);
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_FOG_NONE: u32 = "
@@ -226,5 +226,20 @@ class FlixelWgsl3dTest {
     assertTrue(toon.contains("flixel3d_toon_light(in.normal, in.worldPosition, flixelMaterial.bands)"));
     assertTrue(toon.contains("flixel3d_apply_fog("));
     assertEquals(FlixelWgsl3d.ALPHA_FRAGMENT_ENTRY, FlixelShader3d.toon().getFragmentEntry());
+  }
+
+  @Test
+  void theFrameEndsWithTheTargetSizeAndTheObjectWithTheOutlineSize() {
+    FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
+    assertEquals(FlixelWgsl3d.RESOLUTION_OFFSET, frame.getOffset(frame.find("resolution")));
+    assertEquals(FlixelWgsl3d.FRAME_SIZE, FlixelWgsl3d.RESOLUTION_OFFSET + 16);
+    FlixelWgslLayout object = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dObject");
+    assertEquals(FlixelWgsl3d.OUTLINE_OFFSET, object.getOffset(object.find("outline")));
+    assertEquals(FlixelWgsl3d.OBJECT_SIZE, FlixelWgsl3d.OUTLINE_OFFSET + 16);
+    String outline = FlixelShader3d.outline().getSource();
+    assertTrue(outline.contains("flixelObject.outline.x"));
+    assertTrue(outline.contains("flixelObject.outline.y"));
+    assertTrue(outline.contains("flixelFrame.resolution"));
+    assertTrue(outline.contains("flixel3d_apply_fog("));
   }
 }

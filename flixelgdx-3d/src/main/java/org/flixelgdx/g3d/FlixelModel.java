@@ -34,6 +34,7 @@ import org.flixelgdx.g3d.math.FlixelRay;
 import org.flixelgdx.g3d.math.FlixelVector3;
 import org.flixelgdx.g3d.physics.FlixelRaycastHit;
 import org.flixelgdx.math.FlixelMatrix;
+import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -108,6 +109,7 @@ public class FlixelModel extends FlixelObject3d {
   private FlixelModelData data;
   @Nullable
   private FlixelAsset<?> asset;
+  private final FlixelOutline outline = new FlixelOutline();
   private FlixelModelNode[] nodes = NO_NODES;
   private FlixelMaterial[] partMaterials = NO_MATERIALS;
 
@@ -199,9 +201,11 @@ public class FlixelModel extends FlixelObject3d {
       return;
     }
     FlixelModelData shown = data;
+    // The model's own outline replaces those of its materials only while it is on.
+    FlixelOutline line = outline.isEnabled() ? outline : null;
     if (shown == null) {
       if (mesh != null && material != null) {
-        renderer.drawMesh(mesh, material, getWorldMatrix(), isWorldMirrored());
+        renderer.drawMesh(mesh, material, getWorldMatrix(), isWorldMirrored(), line);
       }
       return;
     }
@@ -219,10 +223,56 @@ public class FlixelModel extends FlixelObject3d {
       for (int p = first; p < end; p++) {
         FlixelMaterial part = partMaterials[p];
         if (part != null) {
-          renderer.drawMesh(shown.getPrimitive(p), part, world, mirrored);
+          renderer.drawMesh(shown.getPrimitive(p), part, world, mirrored, line);
         }
       }
     }
+  }
+
+  /**
+   * Draws a solid outline around this model, with a thickness in meters, instead of the outlines of its materials.
+   *
+   * <p>Use it to outline one model, such as the character the player controls or the object under the mouse,
+   * without outlining everything else that shares its materials. See {@link FlixelOutline} for how it is drawn and
+   * its limits. Meshes whose material is in {@link FlixelMaterial.AlphaMode#BLEND} mode get no outline.
+   *
+   * <pre>{@code
+   * hero.setOutline(FlixelColor.BLACK, 0.03f);
+   * }</pre>
+   *
+   * @param color The outline color, as it appears on screen, copied into the model.
+   * @param thickness How far the outline reaches out of the meshes, in meters. 0 turns the model's outline off.
+   * @return This model, for chaining.
+   * @throws IllegalArgumentException If {@code thickness} is negative, infinite or not a number.
+   */
+  public @NotNull FlixelModel setOutline(@NotNull FlixelColor color, float thickness) {
+    outline.set(color, thickness);
+    return this;
+  }
+
+  /**
+   * Draws a solid outline around this model, with a width in pixels of the scene's color target, instead of the
+   * outlines of its materials.
+   *
+   * @param color The outline color, as it appears on screen, copied into the model.
+   * @param pixels How wide the outline is, in pixels. 0 turns the model's outline off.
+   * @return This model, for chaining.
+   * @throws IllegalArgumentException If {@code pixels} is negative, infinite or not a number.
+   * @see #setOutline(FlixelColor, float)
+   */
+  public @NotNull FlixelModel setOutlinePixels(@NotNull FlixelColor color, float pixels) {
+    outline.setPixels(color, pixels);
+    return this;
+  }
+
+  /**
+   * Turns the model's own outline off, so the outlines of its materials (if any) are drawn again.
+   *
+   * @return This model, for chaining.
+   */
+  public @NotNull FlixelModel clearOutline() {
+    outline.clear();
+    return this;
   }
 
   /**
@@ -726,6 +776,16 @@ public class FlixelModel extends FlixelObject3d {
    */
   public @NotNull FlixelModelNode getNode(int index) {
     return nodes[index];
+  }
+
+  /**
+   * Returns the model's own outline, which replaces the outlines of its materials while it is on. It is the model's
+   * own object: changing it changes the model.
+   *
+   * @return The live outline, off by default.
+   */
+  public @NotNull FlixelOutline getOutline() {
+    return outline;
   }
 
   public @Nullable FlixelMesh getMesh() {

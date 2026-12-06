@@ -605,6 +605,44 @@ class FlixelScene3dGpuTest {
   }
 
   @Test
+  void outlinedMeshesDrawASecondTimeWithFrontFacesCulledWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(2, 2);
+    image.fill(0xFFFFFF80);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelMesh sphere = FlixelMesh.sphere(0.5f);
+    FlixelMaterial meters = FlixelMaterial.toon(FlixelColor.ORANGE).setOutline(FlixelColor.BLACK, 0.05f);
+    FlixelMaterial pixels = FlixelMaterial.lit(FlixelColor.WHITE).setTexture(texture)
+        .setAlphaMode(FlixelMaterial.AlphaMode.MASK).setOutlinePixels(FlixelColor.BLUE, 2f);
+    FlixelMaterial glass = FlixelMaterial.lit(FlixelColor.CYAN).setAlphaMode(FlixelMaterial.AlphaMode.BLEND)
+        .setOutline(FlixelColor.BLACK, 0.05f);
+    FlixelMaterial custom = new FlixelMaterial(new FlixelShader3d(TestShaders.TINT, "tint")).setUniform("amount", 0.5f)
+        .setOutline(FlixelColor.RED, 0.02f);
+    scene.add(new FlixelModel(sphere, meters, -1f, 0f, 0f));
+    scene.add(new FlixelModel(sphere, pixels, 0f, 0f, 0f).setScale(-1f, 1f, 1f));
+    scene.add(new FlixelModel(sphere, glass, 1f, 0f, 0f));
+    scene.add(new FlixelModel(sphere, custom, 0f, 1f, 0f));
+    scene.setLinearFog(1f, 8f);
+    assertFrameIsValid();
+    assertEquals(4 + 3, renderer().getFrameDraws(), "every mesh but the blended one is drawn twice");
+    assertEquals(3, renderer().getOutlineCount());
+    FlixelShader3d hull = FlixelShader3d.outline();
+    assertTrue(hull.isValid());
+    assertTrue(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_FRONT, false,
+        FlixelMaterial.AlphaMode.OPAQUE)));
+    assertTrue(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_FRONT, true,
+        FlixelMaterial.AlphaMode.MASK)), "the mirrored model's outline swaps its front faces");
+    assertFalse(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_FRONT, false,
+        FlixelMaterial.AlphaMode.BLEND)), "blended meshes never get an outline");
+    int built = renderer().getPipelineCount();
+    scene.setResolution(64, 48);
+    assertFrameIsValid();
+    assertEquals(built, renderer().getPipelineCount(), "outline pipelines are reused every frame");
+    custom.getShader().destroy();
+    texture.destroy();
+    sphere.destroy();
+  }
+
+  @Test
   void changingAMaterialsAlphaModeChangesItsPipeline() {
     FlixelMesh mesh = FlixelMesh.box(1f);
     FlixelMaterial material = FlixelMaterial.lit(FlixelColor.WHITE);

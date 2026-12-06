@@ -101,6 +101,45 @@ public final class FlixelShader3d {
       }
       """;
 
+  private static final String OUTLINE_SOURCE = """
+      // The built-in outline shader, the second draw of an outlined mesh (the inverted hull method). Every vertex is
+      // pushed out along its normal, by flixelObject.outline.x meters and then by flixelObject.outline.y pixels of
+      // the color target. The renderer culls the front faces of this draw, so only the back of the swollen copy
+      // shows, as a rim around the mesh. The tint of this draw holds the outline color.
+
+      @vertex
+      fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+        var out: Flixel3dVertexOutput;
+        let normal = normalize(flixelObject.normal * in.normal);
+        let world = flixelObject.model * vec4f(in.position, 1.0) + vec4f(normal * flixelObject.outline.x, 0.0);
+        var clip = flixelFrame.viewProjection * world;
+        let pixels = flixelObject.outline.y;
+        if (pixels > 0.0 && clip.w > 0.0) {
+          // The direction the normal points on screen, in pixels, from how the clip position moves along it.
+          let size = max(flixelFrame.resolution, vec2f(1.0));
+          let along = flixelFrame.viewProjection * vec4f(normal, 0.0);
+          let direction = (along.xy - clip.xy / clip.w * along.w) * size;
+          let amount = length(direction);
+          if (amount > 0.0) {
+            let shift = direction / amount * pixels * 2.0 / size;
+            clip = vec4f(clip.xy + shift * clip.w, clip.zw);
+          }
+        }
+        out.position = clip;
+        out.worldPosition = world.xyz;
+        out.normal = normal;
+        out.uv = flixel3d_uv(in.uv);
+        return out;
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        // The tint is the outline color, so this alpha is the texture's, the base color's and the outline's together.
+        let alpha = flixel3d_base_color(in.uv).a;
+        return flixel3d_apply_fog(vec4f(flixelObject.tint.rgb, alpha), in.worldPosition);
+      }
+      """;
+
   private static int nextId = 1;
   @Nullable
   private static FlixelShader3d unlit;
@@ -108,6 +147,8 @@ public final class FlixelShader3d {
   private static FlixelShader3d lit;
   @Nullable
   private static FlixelShader3d toon;
+  @Nullable
+  private static FlixelShader3d outline;
 
   @Nullable
   GpuShaderModule module;
@@ -203,7 +244,8 @@ public final class FlixelShader3d {
    *
    * <p>It lights the base color times the texture like {@link #lit()}, but splits the light of every lamp into a few
    * flat bands ({@link FlixelMaterial#setBands(int)}), like the shading of a cartoon, and can add a hard rim of light
-   * along the silhouette ({@link FlixelMaterial#setRimLight(FlixelColor, float)}).
+   * along the silhouette ({@link FlixelMaterial#setRimLight(FlixelColor, float)}). Pair it with an outline
+   * ({@link FlixelMaterial#setOutline(FlixelColor, float)}) for the usual cartoon look.
    *
    * @return The shared toon shader.
    */
@@ -212,6 +254,19 @@ public final class FlixelShader3d {
       toon = new FlixelShader3d(TOON_SOURCE, "flixel3d toon");
     }
     return toon;
+  }
+
+  /**
+   * Returns the built-in outline shader, which the renderer draws a second time with for outlined meshes.
+   *
+   * @return The shared outline shader.
+   * @see FlixelOutline
+   */
+  static @NotNull FlixelShader3d outline() {
+    if (outline == null) {
+      outline = new FlixelShader3d(OUTLINE_SOURCE, "flixel3d outline");
+    }
+    return outline;
   }
 
   /**
@@ -246,7 +301,7 @@ public final class FlixelShader3d {
       manager.getRenderer().forget(this);
     }
     releaseGpu();
-    if (this != unlit && this != lit && this != toon) {
+    if (this != unlit && this != lit && this != toon && this != outline) {
       destroyed = true;
     }
   }

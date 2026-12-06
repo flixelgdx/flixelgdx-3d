@@ -76,6 +76,11 @@ import java.util.Objects;
  * settings ({@link #setBands(int)}, {@link #setRimLight(FlixelColor, float)} and {@link #setRimWidth(float)}) live in
  * every material's uniform, so a custom shader can use them too (see {@link FlixelWgsl3d}).
  *
+ * <h2>Outlines</h2>
+ *
+ * <p>{@link #setOutline(FlixelColor, float)} and {@link #setOutlinePixels(FlixelColor, float)} draw a solid line
+ * around every mesh painted with the material, like the ink lines of a cartoon (see {@link FlixelOutline}).
+ *
  * <h2>Transparency</h2>
  *
  * <p>The {@link AlphaMode alpha mode} decides what the alpha of the base color and texture does, like the alpha modes
@@ -143,6 +148,7 @@ public class FlixelMaterial {
   private final FlixelColor color = new FlixelColor(FlixelColor.WHITE);
   private final FlixelColor emissive = new FlixelColor(FlixelColor.BLACK);
   private final FlixelColor rimColor = new FlixelColor(FlixelColor.WHITE);
+  private final FlixelOutline outline = new FlixelOutline();
   @Nullable
   private final FlixelUniformBuffer uniforms;
   @Nullable
@@ -518,6 +524,52 @@ public class FlixelMaterial {
   }
 
   /**
+   * Draws a solid outline around every mesh painted with this material, with a thickness in meters.
+   *
+   * <p>See {@link FlixelOutline} for how it is drawn and its limits. A model with its own outline
+   * ({@link FlixelModel#setOutline(FlixelColor, float)}) draws that one instead. Meshes in
+   * {@link AlphaMode#BLEND} mode get no outline.
+   *
+   * <pre>{@code
+   * FlixelMaterial skin = FlixelMaterial.toon(FlixelColor.ORANGE).setOutline(FlixelColor.BLACK, 0.02f);
+   * }</pre>
+   *
+   * @param color The outline color, as it appears on screen, copied into the material.
+   * @param thickness How far the outline reaches out of the mesh, in meters. 0 turns it off.
+   * @return This material, for chaining.
+   * @throws IllegalArgumentException If {@code thickness} is negative, infinite or not a number.
+   */
+  public @NotNull FlixelMaterial setOutline(@NotNull FlixelColor color, float thickness) {
+    outline.set(color, thickness);
+    return this;
+  }
+
+  /**
+   * Draws a solid outline around every mesh painted with this material, with a width in pixels of the scene's color
+   * target, so it looks equally wide at every distance.
+   *
+   * @param color The outline color, as it appears on screen, copied into the material.
+   * @param pixels How wide the outline is, in pixels. 0 turns it off.
+   * @return This material, for chaining.
+   * @throws IllegalArgumentException If {@code pixels} is negative, infinite or not a number.
+   * @see #setOutline(FlixelColor, float)
+   */
+  public @NotNull FlixelMaterial setOutlinePixels(@NotNull FlixelColor color, float pixels) {
+    outline.setPixels(color, pixels);
+    return this;
+  }
+
+  /**
+   * Stops drawing an outline around meshes painted with this material.
+   *
+   * @return This material, for chaining.
+   */
+  public @NotNull FlixelMaterial clearOutline() {
+    outline.clear();
+    return this;
+  }
+
+  /**
    * Frees the GPU objects of this material and releases a texture loaded with {@link #loadTexture(FlixelFile)}.
    *
    * <p>The shader and a texture set with {@link #setTexture(FlixelTexture)} are not destroyed, because other
@@ -734,6 +786,16 @@ public class FlixelMaterial {
   public @NotNull FlixelMaterial setRimWidth(float width) {
     rimWidth = width;
     return this;
+  }
+
+  /**
+   * Returns the outline drawn around meshes painted with this material. It is the material's own object: changing it
+   * changes the material.
+   *
+   * @return The live outline, off by default.
+   */
+  public @NotNull FlixelOutline getOutline() {
+    return outline;
   }
 
   public boolean isDestroyed() {

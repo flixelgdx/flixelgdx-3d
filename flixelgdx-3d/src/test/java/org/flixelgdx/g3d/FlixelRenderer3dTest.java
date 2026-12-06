@@ -31,6 +31,8 @@ import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Test;
 
+import io.github.stringdotjar.jwebgpu.GpuCullMode;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -196,6 +198,96 @@ class FlixelRenderer3dTest {
     assertThrows(IllegalStateException.class, () -> renderer.countScene(scene));
     assertEquals(0, renderer.drawLog.getSize(), "the glass kept before the throw is never drawn");
     assertNull(renderer.getScene());
+    scene.destroy();
+  }
+
+  @Test
+  void outlinePipelinesCullFrontFacesAndHaveTheirOwnKeys() {
+    FlixelShader3d hull = FlixelShader3d.outline();
+    assertTrue(hull.isValid());
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, hull.getVertexEntry(), "the outline pushes vertices out in vs_main");
+    assertTrue(hull.handlesAlpha(), "outlines are cut out like the mesh in MASK mode");
+    assertEquals(GpuCullMode.FRONT, FlixelRenderer3d.cullMode(FlixelRenderer3d.CULL_FRONT));
+    assertEquals(GpuCullMode.BACK, FlixelRenderer3d.cullMode(FlixelRenderer3d.CULL_BACK));
+    assertEquals(GpuCullMode.NONE, FlixelRenderer3d.cullMode(FlixelRenderer3d.CULL_NONE));
+    for (FlixelMaterial.AlphaMode mode : FlixelMaterial.AlphaMode.values()) {
+      long front = FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_FRONT, false, mode);
+      assertNotEquals(front, FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_BACK, false, mode));
+      assertNotEquals(front, FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_NONE, false, mode));
+      assertNotEquals(front, FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_FRONT, true, mode),
+          "a mirrored outline swaps its front faces too");
+    }
+    assertEquals(FlixelRenderer3d.pipelineKey(hull, true, false, FlixelMaterial.AlphaMode.OPAQUE),
+        FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_NONE, false, FlixelMaterial.AlphaMode.OPAQUE));
+    assertEquals(FlixelRenderer3d.pipelineKey(hull, false, true, FlixelMaterial.AlphaMode.MASK),
+        FlixelRenderer3d.pipelineKey(hull, FlixelRenderer3d.CULL_BACK, true, FlixelMaterial.AlphaMode.MASK));
+  }
+
+  @Test
+  void outlinesFollowTheModelOrTheMaterialAndSkipBlendedMeshes() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelMaterial opaque = material(FlixelMaterial.AlphaMode.OPAQUE).setOutline(FlixelColor.BLACK, 0.05f);
+    FlixelMaterial mask = material(FlixelMaterial.AlphaMode.MASK).setOutlinePixels(FlixelColor.BLACK, 2f);
+    FlixelMaterial blend = material(FlixelMaterial.AlphaMode.BLEND).setOutline(FlixelColor.BLACK, 0.05f);
+    FlixelMaterial plain = material(FlixelMaterial.AlphaMode.OPAQUE);
+    scene.add(new FlixelModel(mesh, opaque));
+    scene.add(new FlixelModel(mesh, mask, 1f, 0f, 0f));
+    scene.add(new FlixelModel(mesh, blend, -1f, 0f, 0f));
+    FlixelModel plainModel = new FlixelModel(mesh, plain, 0f, 1f, 0f);
+    scene.add(plainModel);
+    FlixelRenderer3d renderer = logging();
+    renderer.countScene(scene);
+    assertEquals(2, renderer.getOutlineCount(), "the blended mesh and the plain one have none");
+    assertEquals(4, renderer.drawLog.getSize(), "outlines are not ordinary draws");
+
+    plainModel.setOutline(FlixelColor.RED, 0.1f);
+    FlixelModel blendModel = new FlixelModel(mesh, blend, -2f, 0f, 0f).setOutline(FlixelColor.RED, 0.1f);
+    scene.add(blendModel);
+    renderer.countScene(scene);
+    assertEquals(3, renderer.getOutlineCount(), "a model's outline is drawn, except over a blended material");
+
+    FlixelModel quiet = new FlixelModel(mesh, opaque, 2f, 0f, 0f);
+    scene.add(quiet);
+    renderer.countScene(scene);
+    assertEquals(4, renderer.getOutlineCount(), "a model whose outline is off draws its material's");
+    opaque.clearOutline();
+    renderer.countScene(scene);
+    assertEquals(2, renderer.getOutlineCount());
+    scene.destroy();
+  }
+
+  @Test
+  void spritesNeverDrawAnOutlineAndCulledMeshesDrawNone() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    FlixelSprite3d sprite = new FlixelSprite3d();
+    sprite.getMaterial().setOutline(FlixelColor.BLACK, 1f);
+    scene.add(sprite);
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    scene.add(new FlixelModel(mesh, material(FlixelMaterial.AlphaMode.OPAQUE).setOutline(FlixelColor.BLACK, 0.1f),
+        0f, 0f, 100f));
+    FlixelRenderer3d renderer = logging();
+    renderer.countScene(scene);
+    assertEquals(0, renderer.getOutlineCount());
+    assertEquals(1, scene.getCulledCount(), "the mesh behind the camera is culled with its outline");
+    scene.destroy();
+  }
+
+  @Test
+  void anOutlineInMetersWidensTheBoxThatIsCulled() {
+    FlixelScene3d scene = new FlixelScene3d(0f, 0f, 64f, 32f);
+    scene.getCamera().setPosition(0f, 0f, 5f).lookAt(0f, 0f, 0f);
+    FlixelMesh mesh = FlixelMesh.box(1f);
+    FlixelRenderer3d renderer = logging();
+    renderer.countScene(scene);
+    FlixelModel model = new FlixelModel(mesh, material(FlixelMaterial.AlphaMode.OPAQUE), 0f, 0f, 5.7f);
+    scene.add(model);
+    renderer.countScene(scene);
+    assertEquals(1, scene.getCulledCount(), "the box starts 0.3 meters behind the camera's near plane");
+    model.setOutline(FlixelColor.BLACK, 0.5f);
+    renderer.countScene(scene);
+    assertEquals(0, scene.getCulledCount(), "the outline reaches past the near plane, so the mesh is kept");
+    assertEquals(1, renderer.getOutlineCount());
     scene.destroy();
   }
 }
