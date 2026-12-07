@@ -252,4 +252,38 @@ class FlixelInstancingGpuTest {
     assertEquals(1, renderer().getFrameDraws());
     wave.destroy();
   }
+
+  @Test
+  void instancesCastShadowsInOneDepthDrawPerModelWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(2, 2);
+    image.fill(0xFFFFFF80);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelInstancedModel solid = forest(FlixelMesh.box(1f), FlixelMaterial.lit(FlixelColor.WHITE), 40, 0f);
+    FlixelInstancedModel leaves = forest(FlixelMesh.plane(1f, 1f).generateTangents(),
+        FlixelMaterial.pbr(FlixelColor.WHITE).setAlphaMode(FlixelMaterial.AlphaMode.MASK).setTexture(texture)
+            .setDoubleSided(true),
+        40, -2f);
+    FlixelInstancedModel glass = forest(FlixelMesh.box(1f),
+        FlixelMaterial.lit(FlixelColor.WHITE).setAlphaMode(FlixelMaterial.AlphaMode.BLEND), 10, -4f);
+    FlixelInstancedModel hidden = forest(FlixelMesh.box(1f), FlixelMaterial.lit(FlixelColor.WHITE), 10, -1f);
+    hidden.setCastShadows(false);
+    scene.add(solid);
+    scene.add(leaves);
+    scene.add(glass);
+    scene.add(hidden);
+    scene.add(new FlixelModel(FlixelMesh.plane(20f, 20f), FlixelMaterial.lit(FlixelColor.WHITE)));
+    scene.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+    assertFrameIsValid();
+    assertEquals(3, renderer().getShadowFrameDraws(), "two instanced models and the floor; glass casts none");
+    assertEquals(5, renderer().getFrameDraws());
+    assertTrue(renderer().hasShadowPipeline(FlixelRenderer3d.SHADOW_INSTANCED, false, FlixelRenderer3d.CULL_BACK,
+        false));
+    assertTrue(renderer().hasShadowPipeline(FlixelRenderer3d.SHADOW_INSTANCED, true, FlixelRenderer3d.CULL_NONE,
+        false), "the cut-out leaves");
+    scene.addLight(FlixelLight.spot(0f, 4f, 2f, 0f, -1f, -0.5f).setCastShadows(true));
+    scene.getLights().get(0).setCastShadows(false);
+    assertFrameIsValid();
+    assertEquals(3, renderer().getShadowFrameDraws());
+    texture.destroy();
+  }
 }

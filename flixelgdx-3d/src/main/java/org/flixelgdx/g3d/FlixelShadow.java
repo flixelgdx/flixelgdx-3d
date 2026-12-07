@@ -91,6 +91,18 @@ final class FlixelShadow {
   /** The vertex entry point of {@link #DEPTH_SOURCE} for skinned meshes, which bends them like the scene pass does. */
   static final String SKINNED_VERTEX_ENTRY = "flixel3d_shadow_vs_skinned";
 
+  /**
+   * The vertex entry point of {@link #DEPTH_SOURCE} for instanced draws, which places each copy with its instance row
+   * like the scene pass does, and hands its tint's alpha to the cut-out test.
+   */
+  static final String INSTANCED_VERTEX_ENTRY = "flixel3d_shadow_vs_instanced";
+
+  /**
+   * The vertex entry point of {@link #DEPTH_SOURCE} for sprite batches, which places each sprite along the billboard
+   * axes the batch writes into the object's normal matrix, like the scene pass does.
+   */
+  static final String SPRITE_BATCH_VERTEX_ENTRY = "flixel3d_shadow_vs_sprite_batch";
+
   /** The fragment entry point of {@link #DEPTH_SOURCE}, only used by cut-out ({@code MASK}) materials. */
   static final String FRAGMENT_ENTRY = "flixel3d_shadow_fs";
 
@@ -100,6 +112,7 @@ final class FlixelShadow {
    * meshes are drawn without a fragment stage at all; cut-out meshes run the fragment stage, which throws away the
    * pixels whose alpha is below the material's cutoff, exactly like the alpha-mode entry point of the scene pass.
    * Skinned meshes read the same joint matrices as the scene pass at binding 11, so their shadows follow the pose.
+   * Instanced draws and sprite batches read the same per-instance vertex buffer as the scene pass.
    */
   static final String DEPTH_SOURCE = """
       // The FlixelGDX 3D shadow map pass: only how far every surface is from the light is written.
@@ -139,6 +152,8 @@ final class FlixelShadow {
       struct ShadowVertexOutput {
         @builtin(position) position: vec4f,
         @location(0) uv: vec2f,
+        // The alpha of an instance's tint, 1 outside instanced draws.
+        @location(1) alpha: f32,
       }
 
       @vertex
@@ -154,24 +169,51 @@ final class FlixelShadow {
         return shadow_output((skin * vec4f(position, 1.0)).xyz, uv);
       }
 
+      @vertex
+      fn flixel3d_shadow_vs_instanced(@location(0) position: vec3f, @location(2) uv: vec2f,
+          @location(6) row0: vec4f, @location(7) row1: vec4f, @location(8) row2: vec4f,
+          @location(9) tint: vec4f) -> ShadowVertexOutput {
+        let local = transpose(mat4x4f(row0, row1, row2, vec4f(0.0, 0.0, 0.0, 1.0)));
+        let p = vec3f(uv, 1.0);
+        let shown = vec2f(dot(shadowObject.uvU.xyz, p), dot(shadowObject.uvV.xyz, p));
+        return shadow_world(shadowObject.model * (local * vec4f(position, 1.0)), shown, tint.a);
+      }
+
+      @vertex
+      fn flixel3d_shadow_vs_sprite_batch(@location(0) position: vec3f, @location(2) uv: vec2f,
+          @location(6) anchor: vec3f, @location(7) rect: vec4f, @location(8) uvU: vec3f, @location(9) uvV: vec3f,
+          @location(10) tint: vec4f) -> ShadowVertexOutput {
+        let origin = (shadowObject.model * vec4f(anchor, 1.0)).xyz;
+        let offset = rect.xy + position.xy * rect.zw;
+        let world = origin + shadowObject.normal[0] * offset.x + shadowObject.normal[1] * offset.y;
+        let p = vec3f(uv, 1.0);
+        return shadow_world(vec4f(world, 1.0), vec2f(dot(uvU, p), dot(uvV, p)), tint.a);
+      }
+
       fn shadow_output(position: vec3f, uv: vec2f) -> ShadowVertexOutput {
+        let p = vec3f(uv, 1.0);
+        let shown = vec2f(dot(shadowObject.uvU.xyz, p), dot(shadowObject.uvV.xyz, p));
+        return shadow_world(shadowObject.model * vec4f(position, 1.0), shown, 1.0);
+      }
+
+      fn shadow_world(world: vec4f, uv: vec2f, alpha: f32) -> ShadowVertexOutput {
         var out: ShadowVertexOutput;
-        var clip = shadowFrame.viewProjection * (shadowObject.model * vec4f(position, 1.0));
+        var clip = shadowFrame.viewProjection * world;
         if (shadowFrame.flatten != 0u) {
           // A caster between the light and the map would be clipped away; flattened onto depth 0 it still covers
           // everything behind it. w is 1 in an orthographic projection, so this clamps the depth itself.
           clip.z = max(clip.z, 0.0);
         }
         out.position = clip;
-        let p = vec3f(uv, 1.0);
-        out.uv = vec2f(dot(shadowObject.uvU.xyz, p), dot(shadowObject.uvV.xyz, p));
+        out.uv = uv;
+        out.alpha = alpha;
         return out;
       }
 
       @fragment
       fn flixel3d_shadow_fs(in: ShadowVertexOutput) {
         let alpha = textureSample(shadowTexture, shadowSampler, in.uv).a * shadowMaterial.baseColor.a
-            * shadowObject.tint.a;
+            * shadowObject.tint.a * in.alpha;
         if (alpha < shadowMaterial.alphaCutoff) {
           discard;
         }

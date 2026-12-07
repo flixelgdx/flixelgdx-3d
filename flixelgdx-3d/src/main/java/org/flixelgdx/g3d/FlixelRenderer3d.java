@@ -179,6 +179,18 @@ public final class FlixelRenderer3d {
   /** Culls front faces, for the inverted hull of an outline. */
   static final int CULL_FRONT = 2;
 
+  /** The depth pass vertex kind of a plain mesh: only its vertices. */
+  static final int SHADOW_PLAIN = 0;
+
+  /** The depth pass vertex kind of a skinned mesh: its vertices, joints and weights. */
+  static final int SHADOW_SKINNED = 1;
+
+  /** The depth pass vertex kind of an instanced draw: the mesh's vertices and the instance rows. */
+  static final int SHADOW_INSTANCED = 2;
+
+  /** The depth pass vertex kind of a sprite batch: the shared quad's vertices and the sprites. */
+  static final int SHADOW_SPRITES = 3;
+
   /** An outline that is always off, for draws that never get one, such as 3D sprites. */
   static final FlixelOutline NO_OUTLINE = new FlixelOutline();
 
@@ -199,6 +211,7 @@ public final class FlixelRenderer3d {
   private static final int SHADOW_START = FlixelWgsl3d.SHADOW_OFFSET / 4;
   private static final int CULL_MODES = 3;
   private static final int LAYOUTS = 7;
+  private static final int SHADOW_KINDS = 4;
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int LIGHT_POINT = 1;
   private static final int LIGHT_SPOT = 2;
@@ -266,11 +279,13 @@ public final class FlixelRenderer3d {
   private final FlixelShadow shadow = new FlixelShadow();
   private final FlixelMatrix shadowSample = new FlixelMatrix();
   private final int[] shadowData = new int[SHADOW_FRAME_INTS];
-  // The depth pass pipelines, by skinned or not, cut-out or solid, culling mode and winding (see getShadowPipeline(...)).
-  private final GpuRenderPipeline[] shadowPipelines = new GpuRenderPipeline[2 * 2 * CULL_MODES * 2];
+  // The depth pass pipelines, by vertex kind, cut-out or solid, culling mode and winding (see getShadowPipeline(...)).
+  private final GpuRenderPipeline[] shadowPipelines = new GpuRenderPipeline[SHADOW_KINDS * 2 * CULL_MODES * 2];
   // The vertex buffers of the depth pass: only the plain buffer, or the plain, joint and weight buffers.
   private final GpuVertexBufferLayout[] shadowBuffers = { vertexLayout };
   private final GpuVertexBufferLayout[] shadowSkinnedBuffers = { vertexLayout, jointLayout, weightLayout };
+  private final GpuVertexBufferLayout[] shadowInstancedBuffers = { vertexLayout, instanceLayout };
+  private final GpuVertexBufferLayout[] shadowSpriteBuffers = { vertexLayout, spriteLayout };
   private final GpuRenderPipelineDescriptor shadowPipelineDescriptor = new GpuRenderPipelineDescriptor();
   private final GpuFragmentState shadowFragment = new GpuFragmentState(0, 0);
   private final GpuDepthStencilState shadowDepthState = new GpuDepthStencilState();
@@ -756,9 +771,6 @@ public final class FlixelRenderer3d {
    */
   private void submitShadow(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
       float[] extras, long joints, @Nullable FlixelBox3 bounds, @Nullable FlixelInstanceBuffer instances) {
-    if (instances != null) {
-      return;
-    }
     shadowDrawCount++;
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()
         || material.getAlphaMode() == FlixelMaterial.AlphaMode.BLEND || !material.getShader().isValid()) {
@@ -775,7 +787,7 @@ public final class FlixelRenderer3d {
       shadowLog.add(material);
     }
     if (recording) {
-      recordShadow(mesh, material, world, mirrored, extras, joints);
+      recordShadow(mesh, material, world, mirrored, extras, joints, instances);
     }
   }
 
@@ -784,20 +796,25 @@ public final class FlixelRenderer3d {
    * where the base color's alpha passes the cutoff.
    */
   private void recordShadow(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras, long joints) {
-    if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
+      float[] extras, long joints, @Nullable FlixelInstanceBuffer instances) {
+    if (!mesh.upload(device, queue, generation, bufferDescriptor)
+        || instances != null && !instances.upload(device, queue, generation, bufferDescriptor)) {
       return;
     }
     // A shader whose fs_main is not wrapped cannot cut out pixels in the scene either, so it casts a solid shadow.
     boolean mask = material.getAlphaMode() == FlixelMaterial.AlphaMode.MASK && material.getShader().handlesAlpha();
     int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
-    boolean skinned = layoutOf(mesh, joints) >= LAYOUT_SKINNED;
-    GpuRenderPipeline pipeline = getShadowPipeline(skinned, mask, cull, mirrored);
+    int kind = shadowKindOf(mesh, joints, instances);
+    boolean skinned = kind == SHADOW_SKINNED;
+    GpuRenderPipeline pipeline = getShadowPipeline(kind, mask, cull, mirrored);
     GpuBindGroup group = pipeline == null ? null : mask ? prepareShadowMaterial(material) : prepareShadowSolidGroup();
     if (group == null) {
       return;
     }
     writeObject(world, extras, 0, 0f, 0f, false);
+    if (kind == SHADOW_SPRITES) {
+      putAxes(instances.axes);
+    }
     long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
     if (objectOffset < 0L) {
       overflow();
@@ -821,8 +838,14 @@ public final class FlixelRenderer3d {
       pass.setVertexBuffer(1, jointBuffer, 0L, jointBuffer.getSize());
       pass.setVertexBuffer(2, weightBuffer, 0L, weightBuffer.getSize());
     }
+    int copies = 1;
+    if (instances != null) {
+      GpuBuffer rows = instances.getBuffer();
+      pass.setVertexBuffer(1, rows, 0L, rows.getSize());
+      copies = instances.getCount();
+    }
     pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
-    pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
+    pass.drawIndexed(mesh.getIndexCount(), copies, 0, 0, 0);
     shadowFrameDraws++;
   }
 
@@ -1396,21 +1419,45 @@ public final class FlixelRenderer3d {
   }
 
   /**
-   * Returns the depth pass pipeline for a skinned or plain, solid or cut-out mesh, a culling mode and a winding,
-   * building it the first time. Solid meshes get no fragment stage at all, which is the cheapest way to write depth.
+   * Returns the depth pass vertex kind a mesh is drawn with: {@link #SHADOW_SPRITES} or {@link #SHADOW_INSTANCED} for
+   * an instance buffer, {@link #SHADOW_SKINNED} for a skinned mesh whose joint matrices were uploaded, and
+   * {@link #SHADOW_PLAIN} otherwise.
+   */
+  static int shadowKindOf(FlixelMesh mesh, long joints, @Nullable FlixelInstanceBuffer instances) {
+    return switch (layoutOf(mesh, joints, instances)) {
+      case LAYOUT_SPRITES -> SHADOW_SPRITES;
+      case LAYOUT_INSTANCED, LAYOUT_INSTANCED_TANGENT -> SHADOW_INSTANCED;
+      case LAYOUT_SKINNED, LAYOUT_SKINNED_TANGENT -> SHADOW_SKINNED;
+      default -> SHADOW_PLAIN;
+    };
+  }
+
+  /**
+   * Returns the depth pass pipeline for a vertex kind, a solid or cut-out mesh, a culling mode and a winding, building
+   * it the first time. Solid meshes get no fragment stage at all, which is the cheapest way to write depth.
    */
   @Nullable
-  private GpuRenderPipeline getShadowPipeline(boolean skinned, boolean mask, int cull, boolean mirrored) {
-    int index = shadowPipelineIndex(skinned, mask, cull, mirrored);
+  private GpuRenderPipeline getShadowPipeline(int kind, boolean mask, int cull, boolean mirrored) {
+    int index = shadowPipelineIndex(kind, mask, cull, mirrored);
     GpuRenderPipeline found = shadowPipelines[index];
     if (found != null) {
       return found;
     }
     shadowPipelineDescriptor.label = mask ? "flixel3d shadow mask" : "flixel3d shadow solid";
-    shadowPipelineDescriptor.vertex.entryPoint = skinned ? FlixelShadow.SKINNED_VERTEX_ENTRY
-        : FlixelShadow.VERTEX_ENTRY;
-    shadowPipelineDescriptor.vertex.buffers = skinned ? shadowSkinnedBuffers : shadowBuffers;
-    shadowPipelineDescriptor.vertex.bufferCount = skinned ? shadowSkinnedBuffers.length : 1;
+    GpuVertexBufferLayout[] buffers = switch (kind) {
+      case SHADOW_SKINNED -> shadowSkinnedBuffers;
+      case SHADOW_INSTANCED -> shadowInstancedBuffers;
+      case SHADOW_SPRITES -> shadowSpriteBuffers;
+      default -> shadowBuffers;
+    };
+    shadowPipelineDescriptor.vertex.entryPoint = switch (kind) {
+      case SHADOW_SKINNED -> FlixelShadow.SKINNED_VERTEX_ENTRY;
+      case SHADOW_INSTANCED -> FlixelShadow.INSTANCED_VERTEX_ENTRY;
+      case SHADOW_SPRITES -> FlixelShadow.SPRITE_BATCH_VERTEX_ENTRY;
+      default -> FlixelShadow.VERTEX_ENTRY;
+    };
+    shadowPipelineDescriptor.vertex.buffers = buffers;
+    shadowPipelineDescriptor.vertex.bufferCount = buffers.length;
     shadowPipelineDescriptor.layout = mask ? shadowMaskPipelineLayout : shadowSolidPipelineLayout;
     shadowPipelineDescriptor.vertex.module = shadowModule;
     shadowPipelineDescriptor.primitive.cullMode = cullMode(cull);
@@ -1422,8 +1469,8 @@ public final class FlixelRenderer3d {
     return found;
   }
 
-  private static int shadowPipelineIndex(boolean skinned, boolean mask, int cull, boolean mirrored) {
-    return (((skinned ? 2 : 0) + (mask ? 1 : 0)) * CULL_MODES + cull) * 2 + (mirrored ? 1 : 0);
+  private static int shadowPipelineIndex(int kind, boolean mask, int cull, boolean mirrored) {
+    return ((kind * 2 + (mask ? 1 : 0)) * CULL_MODES + cull) * 2 + (mirrored ? 1 : 0);
   }
 
   /**
@@ -1442,7 +1489,17 @@ public final class FlixelRenderer3d {
    * @return {@code true} when it is in the cache.
    */
   boolean hasShadowPipeline(boolean skinned, boolean mask, int cull, boolean mirrored) {
-    return shadowPipelines[shadowPipelineIndex(skinned, mask, cull, mirrored)] != null;
+    return hasShadowPipeline(skinned ? SHADOW_SKINNED : SHADOW_PLAIN, mask, cull, mirrored);
+  }
+
+  /**
+   * Returns whether the depth pass pipeline for a vertex kind (one of the {@code SHADOW_} values), a solid or cut-out
+   * mesh, a culling mode and a winding was built.
+   *
+   * @return {@code true} when it is in the cache.
+   */
+  boolean hasShadowPipeline(int kind, boolean mask, int cull, boolean mirrored) {
+    return shadowPipelines[shadowPipelineIndex(kind, mask, cull, mirrored)] != null;
   }
 
   // Returns the bind group every solid caster shares, rebuilding it after the ring grew.
