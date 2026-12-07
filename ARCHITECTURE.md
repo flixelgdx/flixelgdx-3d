@@ -7,7 +7,7 @@ it is put together and why.
 > The extension is in its second phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
 > culling and transparency), glTF loading, arcade physics, raycasts, 3D sprites, fog, low-resolution
 > scenes, toon shading, outlines, the retro preset, physically based materials, point and spot lights, real-time
-> shadows, model animation, skinning and morph targets exist (see
+> shadows, model animation, skinning, morph targets and instancing exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -169,7 +169,8 @@ device's `minUniformBufferOffsetAlignment`; it starts at 256 KB and doubles (up 
 fit. Nothing else is created while drawing:
 
 - **Pipelines** are cached by a number built from the shader, the vertex layout (plain, with a tangent buffer, skinned,
-  or skinned with a tangent buffer), the color and depth formats, the
+  skinned with a tangent buffer, instanced, instanced with a tangent buffer, or a sprite batch; see
+  [Instancing](#instancing-orgflixelgdxg3d)), the color and depth formats, the
   culling mode (back, none for double-sided materials, or front for outlines), the front face winding (clockwise for
   mirrored meshes), and the alpha mode (which decides the blend state and whether depth is written).
 - **Bind groups** are built once per material and sampler filter (a material drawn both in a scene that forces
@@ -265,7 +266,9 @@ not cast shadows return right away; every other `drawMesh(...)` goes to the shad
 - Faces are culled like in the scene: back faces, or none for double-sided materials, with the winding swapped for
   mirrored meshes. Culling front faces instead would hide acne on lit faces, but planes, sprites and other open meshes
   would then cast nothing, so the biases below handle acne instead.
-- Pipelines are cached in a small array (plain or skinned, solid or cut-out, three culling modes, two windings), the object uniform goes
+- Instanced models and sprite batches are drawn with one instanced depth draw each, reading the same instance buffer
+  as the scene.
+- Pipelines are cached in a small array (plain, skinned, instanced or sprite batch, solid or cut-out, three culling modes, two windings), the object uniform goes
   through the same ring as the scene's draws, and nothing is allocated.
 
 **One shadow texture.** The renderer owns a single `DEPTH32_FLOAT` texture that every scene draws into in turn (each
@@ -413,8 +416,8 @@ its world matrix; `drawMesh(...)` without the flag works it out from the matrix 
 
 There is no dynamic batching that merges many sprites into one vertex buffer: per-sprite tints, flips, culling and
 far-to-near sorting of blended sprites all work per draw today, and a merged buffer would need a new vertex layout and
-would lose the per-sprite sorting. Instancing, planned for the realistic track, is the better fit for very large
-numbers of sprites.
+would lose the per-sprite sorting. For very large numbers of sprites, `FlixelSpriteBatch3d` draws them with instancing
+instead (see [Instancing](#instancing-orgflixelgdxg3d)).
 
 ### Low-resolution scenes
 
@@ -524,8 +527,76 @@ fox.animation.onAnimationFinished.add(clip -> fox.animation.play("Idle", 0.2f));
   rather than huge meshes. At most **8 targets** (the largest weights, ignoring the sign) are blended at once
   (`FlixelMorphTargets.MAX_ACTIVE`); the others count as 0. A skinned and morphed node measures its joint boxes again
   after each blend.
-- **Limits.** No instancing yet (each model is its own set of draws), no sparse accessors, no
+- **Limits.** Skinned and morphed models are not instanced (each such model is its own set of draws), no sparse
+  accessors, no
   `KHR_animation_pointer`, at most four influences per vertex and 256 joints per skin.
+
+### Instancing (`org.flixelgdx.g3d`)
+
+Instancing draws many copies of the same mesh and material in one draw command: the mesh is uploaded once, and a
+second vertex buffer that steps once per *instance* tells each copy where it goes.
+
+- **`FlixelInstancedModel`** draws copies of one mesh (`new FlixelInstancedModel(mesh, material)`) or of every static
+  mesh of a glTF file (`loadModel(file)`; each node's transform in the file is baked into a copy of its meshes once at
+  load time, so an instance shows the whole file as modeled). `addInstance(x, y, z, angleY, scale)` returns an index,
+  and `setInstancePosition(...)`, `setInstanceRotation(...)`, `setInstanceAngles(...)`, `setInstanceScale(...)` and
+  `setInstanceColor(...)` change one instance. `removeInstance(i)` moves the last instance into the hole, so the
+  instances stay packed. Instances live in the model's own space: its world matrix applies on top of every instance.
+- **`FlixelSpriteBatch3d`** draws many billboards from one sprite sheet: `addSprite(x, y, z, frame)`, then
+  `setSpritePosition(...)`, `setSpriteFrame(...)` (which is how sprites animate), `setSpriteScale(...)`,
+  `setSpriteFlip(...)` and `setSpriteColor(...)`. Pixels per unit, the anchor, the billboard mode and the material are
+  shared by the batch, and frames are placed exactly like a `FlixelSprite3d` places them (trimmed frames, flips and
+  rotated atlas frames included); `FlixelSprite3d.billboardAxes(...)` holds the axis math both use.
+
+**Buffer layout.** One model instance is 64 bytes (`FlixelWgsl3d.INSTANCE_STRIDE`): the first three rows of its matrix
+(the fourth is always `0, 0, 0, 1`) and its tint, four `float32x4` at locations 6 to 9 (`Flixel3dInstance`). One sprite
+is 68 bytes (`SPRITE_INSTANCE_STRIDE`): its anchor, the rectangle of its picture in meters from the anchor, the two rows
+of the texture coordinate transform of its frame, and its tint, at locations 6 to 10 (`Flixel3dSpriteInstance`). The
+batch writes its billboard axes (right, up, and the picture's normal) into the normal matrix of the per-draw object
+uniform, so the vertex shader places every corner with `flixel3d_sprite_corner(...)` and the shadow pass does the same.
+
+**Upload strategy.** The rows live in one float array (`FlixelInstanceBuffer`) that doubles when it is full
+(`ensureCapacity(n)` makes room up front). Every change marks its row, and the next draw copies only the rows between
+the first and the last changed one; a forest that never moves costs no upload. The GPU buffer is as large as the
+array and is created again (with every row) only when the array outgrew it or the device changed. The scene pass and
+the shadow pass share the same upload.
+
+**Normals.** The vertex shader works the normal matrix of each instance out from its matrix: the cofactors of its
+upper 3x3 part (three cross products) divided by its determinant, which is exactly the inverse transpose for any
+scale, even a different one per axis. That costs a few instructions per vertex instead of 36 more bytes per instance.
+
+**Culling.** An instanced model or a batch is culled as a whole, by the box around every instance (measured again
+only after an instance changed). Culling each instance would mean copying the visible rows into a new buffer every
+frame, because a vertex shader cannot skip rows of a vertex buffer and storage buffers are not available in the
+vertex stage of every device; for scenes that are mostly in view that costs more than letting the GPU clip the
+copies that are not. Split a large world into one instanced model per area instead, so whole areas behind the camera
+are skipped.
+
+**Shaders.** The preamble adds `flixel3d_vs_instanced`, `flixel3d_vs_instanced_tangent` and
+`flixel3d_vs_sprite_batch`, which build the same `Flixel3dVertexOutput` as the other entry points (so vertex snapping,
+affine texture mapping, fog and shadows keep working), and hand each copy's tint to the fragment stage as
+`instanceTint`, which is white in every other draw. The built-in shaders multiply their base color by it. A custom
+shader opts in with its own `vs_instanced` or `vs_sprite_batch` entry point (like `vs_skinned`); a shader with only a
+`vs_main` draws every copy at the same place and logs a warning once.
+
+| Pass | Instanced models and sprite batches |
+|------|-------------------------------------|
+| Scene | One draw command per mesh (one per batch), every alpha mode, fog and the retro look |
+| Shadow | Instanced depth pipelines (solid and cut-out, the cut-out test includes each copy's tint) |
+| Blended | Sorted with the other blended meshes by the center of the batch's box; the copies inside are not sorted |
+| Outlines | Not drawn |
+| Picking | `FlixelInstancedModel.raycastInstances(ray, maxDistance, hit)` tests each instance's box around its meshes and sets `FlixelRaycastHit.getInstance()`; sprite batches are not pickable |
+| Physics | None: the hitbox is empty, so scene raycasts, overlaps and collisions skip them |
+
+**Limits.** Skinned meshes are not instanced (a loaded file's skinned meshes are skipped, and morphed meshes show their
+base shape), an instance with a negative scale on one axis is drawn inside out unless its material is double-sided
+(mirror the whole model instead), sprite batches draw every frame from one texture and ignore per-animation offsets.
+
+**When to use it.** Use instancing for many copies (dozens to tens of thousands) of the same mesh or sheet that need
+no logic of their own: forests, grass, rocks, crowds of props, particles. Use separate `FlixelModel`s and
+`FlixelSprite3d`s for a handful of objects, or for objects that animate on their own, collide, get outlined, or must
+be culled or sorted one by one. A scene of 5000 separate models records 5000 draws and uniform slices per pass; the
+same trees as one instanced model record one draw per mesh of the tree.
 
 ### Arcade physics (`org.flixelgdx.g3d.physics`)
 
@@ -668,7 +739,7 @@ optional module.
 2. **Stylized track**: billboard sprites, low-resolution scenes, fog, toon shading, outlines and a retro preset
    (done).
 3. **Realistic track**: PBR with point and spot lights, shadows, model animation, skinning and morph targets (done),
-   then image-based lighting and instancing.
+   instancing (done), then image-based lighting.
 
 ## Build system
 

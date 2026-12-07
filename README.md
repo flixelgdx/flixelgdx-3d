@@ -16,7 +16,8 @@
 > models with skeletons and morph targets) with simple and physically based materials, see-through and cut-out surfaces, a 3D camera, directional,
 > point and spot lights with real-time shadows and a depth buffer,
 > skips what the camera cannot see, has arcade physics with raycasts and mouse picking, animated 3D sprites, fog and
-> a low-resolution mode (see [What exists today](#what-exists-today)). Instancing is still being built.
+> a low-resolution mode, and draws thousands of copies of a mesh or a sprite in one draw command with instancing (see
+> [What exists today](#what-exists-today)).
 
 ---
 
@@ -89,6 +90,10 @@ the web), and its shaders are written in WGSL.
   (the bottom center by default), and can face the camera (`SPHERICAL`), turn around the up axis only like the
   enemies of classic shooters (`CYLINDRICAL`, the default), or keep its own rotation (`NONE`). It cuts out
   transparent pixels by default, and can be blended, tinted, flipped and lit.
+- **Instancing**: `FlixelInstancedModel` draws many copies of one mesh (or of a whole glTF file's static meshes) with
+  one material in one draw command per mesh, each copy with its own position, rotation, scale and tint, and
+  `FlixelSpriteBatch3d` does the same for billboards cut from one sprite sheet, each with its own frame. Only the
+  copies that changed are sent to the GPU again, and both cast shadows.
 - **Retro looks**: `scene.setResolution(320, 180)` renders the 3D world with a fixed number of big, sharp pixels, and
   `setLinearFog(...)` and `setExponentialFog(...)` fade the distance into a fog color, in the built-in shaders and in
   custom ones through `flixel3d_apply_fog(...)`. `scene.setRetro(true)` adds the rest of an early 3D console in one
@@ -227,6 +232,33 @@ FlixelScene3d scene = new FlixelScene3d();
 scene.getLights().first().setCastShadows(true); // The scene's own sun now casts shadows.
 ```
 
+A forest of 5000 trees, drawn with one draw command per mesh of the tree file:
+
+```java
+FlixelInstancedModel forest = new FlixelInstancedModel().loadModel(Flixel.files.internal("models/tree.glb"));
+forest.ensureCapacity(5000);
+for (int i = 0; i < 5000; i++) {
+  forest.addInstance(Flixel.random.nextFloat(-100f, 100f), 0f, Flixel.random.nextFloat(-100f, 100f),
+      Flixel.random.nextFloat(0f, 360f), Flixel.random.nextFloat(0.8f, 1.2f)); // Position, turn, size.
+}
+scene.add(forest);
+```
+
+A field of grass tufts from one sprite sheet, each showing one of its 4 frames, all in one draw command:
+
+```java
+FlixelSpriteBatch3d grass = new FlixelSpriteBatch3d().loadGraphic(Flixel.files.internal("images/grass.png"), 16, 16);
+for (int i = 0; i < 2000; i++) {
+  grass.addSprite(Flixel.random.nextFloat(-20f, 20f), 0f, Flixel.random.nextFloat(-20f, 20f), i % 4);
+}
+scene.add(grass);
+```
+
+Use instancing for many copies of the same thing that need no logic of their own (trees, grass, rocks, crowds of
+props). Use separate `FlixelModel`s and `FlixelSprite3d`s for things that animate on their own, collide, get outlined,
+or are only a handful: an instanced model is culled as a whole, its blended copies are not sorted among themselves, and
+its copies have no hitboxes.
+
 If a surface shows fine stripes where it should be lit ("shadow acne"), raise the light's `setShadowBias(meters)` or
 `setShadowSlopeBias(pixels)`; if shadows start a little away from the objects that cast them, lower them. A directional
 light covers the camera's view up to `setShadowDistance(meters)` (30 by default): a smaller distance gives sharper
@@ -256,7 +288,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 - Image-based lighting (environment maps)
 - Shadows (done)
 - Skinned (animated) models and morph targets (done)
-- Instancing
+- Instancing (done)
 
 Full rigid-body physics may follow later as an optional module.
 
