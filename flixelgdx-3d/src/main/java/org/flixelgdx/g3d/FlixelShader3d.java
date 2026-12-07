@@ -134,8 +134,19 @@ public final class FlixelShader3d {
 
       @vertex
       fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
-        let normal = normalize(flixelObject.normal * in.normal);
-        let world = flixelObject.model * vec4f(in.position, 1.0) + vec4f(normal * flixelObject.outline.x, 0.0);
+        return outline_vertex(in.position, in.normal, in.uv);
+      }
+
+      // Skinned meshes are bent by their joints first, so the outline follows the pose.
+      @vertex
+      fn vs_skinned(in: Flixel3dSkinnedVertexInput) -> Flixel3dVertexOutput {
+        let skin = flixel3d_skin_matrix(in.joints, in.weights);
+        return outline_vertex((skin * vec4f(in.position, 1.0)).xyz, (skin * vec4f(in.normal, 0.0)).xyz, in.uv);
+      }
+
+      fn outline_vertex(position: vec3f, meshNormal: vec3f, uv: vec2f) -> Flixel3dVertexOutput {
+        let normal = normalize(flixelObject.normal * meshNormal);
+        let world = flixelObject.model * vec4f(position, 1.0) + vec4f(normal * flixelObject.outline.x, 0.0);
         var clip = flixelFrame.viewProjection * world;
         let pixels = flixelObject.outline.y;
         if (pixels > 0.0 && clip.w > 0.0) {
@@ -149,7 +160,7 @@ public final class FlixelShader3d {
             clip = vec4f(clip.xy + shift * clip.w, clip.zw);
           }
         }
-        return flixel3d_vertex_output(clip, world.xyz, normal, flixel3d_uv(in.uv));
+        return flixel3d_vertex_output(clip, world.xyz, normal, flixel3d_uv(uv));
       }
 
       @fragment
@@ -184,6 +195,7 @@ public final class FlixelShader3d {
   private final String source;
   private final String label;
   private final String vertexEntry;
+  private final String skinnedVertexEntry;
   private final String fragmentEntry;
   private final FlixelWgslLayout layout;
 
@@ -213,6 +225,7 @@ public final class FlixelShader3d {
     this.source = Objects.requireNonNull(source, "The shader source cannot be null.");
     this.label = Objects.requireNonNull(label, "The shader label cannot be null.");
     this.vertexEntry = FlixelWgsl3d.vertexEntryOf(source);
+    this.skinnedVertexEntry = FlixelWgsl3d.skinnedVertexEntryOf(source);
     this.fragmentEntry = FlixelWgsl3d.fragmentEntryOf(source);
     FlixelWgslLayout parsed = FlixelWgslLayout.EMPTY;
     try {
@@ -425,6 +438,16 @@ public final class FlixelShader3d {
    */
   public @NotNull String getVertexEntry() {
     return vertexEntry;
+  }
+
+  /**
+   * Returns the vertex entry point the GPU runs for skinned meshes ({@link FlixelMesh#isSkinned()}) without tangents.
+   *
+   * @return {@code vs_skinned} when the file defines it, else {@code vs_main} when the file defines that (which draws
+   *     skinned meshes unbent), else the preamble's {@code flixel3d_vs_skinned}.
+   */
+  public @NotNull String getSkinnedVertexEntry() {
+    return skinnedVertexEntry;
   }
 
   /**

@@ -155,6 +155,12 @@ public final class FlixelRenderer3d {
   /** The vertex layout of a mesh with tangents: the plain buffer, and a second buffer with one tangent per vertex. */
   static final int LAYOUT_TANGENT = 1;
 
+  /** The vertex layout of a skinned mesh: the plain buffer, then a buffer of joints and a buffer of weights. */
+  static final int LAYOUT_SKINNED = 2;
+
+  /** The vertex layout of a skinned mesh with tangents: the plain, tangent, joint and weight buffers. */
+  static final int LAYOUT_SKINNED_TANGENT = 3;
+
   /** Culls back faces, the usual case: only the outside of a closed mesh is drawn. */
   static final int CULL_BACK = 0;
 
@@ -183,7 +189,7 @@ public final class FlixelRenderer3d {
   private static final int RECEIVE_START = FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET / 4;
   private static final int SHADOW_START = FlixelWgsl3d.SHADOW_OFFSET / 4;
   private static final int CULL_MODES = 3;
-  private static final int LAYOUTS = 2;
+  private static final int LAYOUTS = 4;
   private static final int LIGHT_DIRECTIONAL = 0;
   private static final int LIGHT_POINT = 1;
   private static final int LIGHT_SPOT = 2;
@@ -209,7 +215,7 @@ public final class FlixelRenderer3d {
   private final int[] frameData = new int[FRAME_INTS];
   private final int[] objectData = new int[OBJECT_INTS];
   private final float[] materialData = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
-  private final int[] dynamicOffsets = new int[2];
+  private final int[] dynamicOffsets = new int[3];
   private final float[] outlineExtras = new float[EXTRA_FLOATS];
   // The lights picked for the scene being written, and their scores (see pickLights(...)).
   private final int[] lightOrder = new int[FlixelWgsl3d.MAX_LIGHTS];
@@ -233,6 +239,14 @@ public final class FlixelRenderer3d {
   private final GpuDepthStencilState depthState = new GpuDepthStencilState();
   private final GpuVertexBufferLayout vertexLayout = new GpuVertexBufferLayout(3);
   private final GpuVertexBufferLayout tangentLayout = new GpuVertexBufferLayout(1);
+  private final GpuVertexBufferLayout jointLayout = new GpuVertexBufferLayout(1);
+  private final GpuVertexBufferLayout weightLayout = new GpuVertexBufferLayout(1);
+  // The vertex buffers of each layout, in slot order (see the LAYOUT_ values).
+  private final GpuVertexBufferLayout[] plainBuffers = { vertexLayout, tangentLayout };
+  private final GpuVertexBufferLayout[] skinnedBuffers = { vertexLayout, jointLayout, weightLayout };
+  private final GpuVertexBufferLayout[] skinnedTangentBuffers = {
+      vertexLayout, tangentLayout, jointLayout, weightLayout,
+  };
   private final GpuRenderPassDescriptor passDescriptor = new GpuRenderPassDescriptor(1);
   private final GpuRenderPassDepthStencilAttachment depthAttachment = new GpuRenderPassDepthStencilAttachment();
   private final FlixelShadow shadow = new FlixelShadow();
@@ -297,6 +311,7 @@ public final class FlixelRenderer3d {
   @Nullable
   private FlixelFrustum frustum;
   // The blended draws of the scene being drawn, kept until every solid draw is recorded. The arrays only grow.
+  private long[] blendJoints = new long[INITIAL_BLENDED];
   private FlixelMesh[] blendMeshes = new FlixelMesh[INITIAL_BLENDED];
   private FlixelMaterial[] blendMaterials = new FlixelMaterial[INITIAL_BLENDED];
   private FlixelMatrix[] blendWorlds = newMatrices(new FlixelMatrix[INITIAL_BLENDED], 0);
@@ -321,6 +336,8 @@ public final class FlixelRenderer3d {
   private int shadowDrawCount;
   private int shadowCulledCount;
   private int shadowFrameDraws;
+  // Counts frames (and scenes counted without a GPU), so a model uploads its joint matrices once per frame.
+  private int frameId;
 
   private boolean recording;
   private boolean ringFull;
@@ -339,11 +356,19 @@ public final class FlixelRenderer3d {
     tangentLayout.stepMode = GpuVertexStepMode.VERTEX;
     tangentLayout.attributeCount = 1;
     setAttribute(tangentLayout.attributes[0], GpuVertexFormat.FLOAT32X4, 0L, FlixelWgsl3d.TANGENT_LOCATION);
+    jointLayout.arrayStride = FlixelWgsl3d.JOINTS_STRIDE;
+    jointLayout.stepMode = GpuVertexStepMode.VERTEX;
+    jointLayout.attributeCount = 1;
+    setAttribute(jointLayout.attributes[0], GpuVertexFormat.UINT16X4, 0L, FlixelWgsl3d.JOINTS_LOCATION);
+    weightLayout.arrayStride = FlixelWgsl3d.WEIGHTS_STRIDE;
+    weightLayout.stepMode = GpuVertexStepMode.VERTEX;
+    weightLayout.attributeCount = 1;
+    setAttribute(weightLayout.attributes[0], GpuVertexFormat.FLOAT32X4, 0L, FlixelWgsl3d.WEIGHTS_LOCATION);
     depthState.format = DEPTH_FORMAT;
     depthState.depthWriteEnabled = GpuOptionalBool.TRUE;
     depthState.depthCompare = GpuCompareFunction.LESS;
     pipelineDescriptor.vertex.bufferCount = 1;
-    pipelineDescriptor.vertex.buffers = new GpuVertexBufferLayout[] { vertexLayout, tangentLayout };
+    pipelineDescriptor.vertex.buffers = plainBuffers;
     pipelineDescriptor.primitive.topology = GpuPrimitiveTopology.TRIANGLE_LIST;
     pipelineDescriptor.primitive.frontFace = GpuFrontFace.CCW;
     pipelineDescriptor.depthStencil = depthState;
@@ -461,8 +486,22 @@ public final class FlixelRenderer3d {
    */
   void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
       @Nullable FlixelOutline outline, boolean receives) {
+    submit(mesh, material, world, mirrored, extras, outline, receives, -1L, null);
+  }
+
+  /**
+   * Draws a mesh like {@link #submit(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean, float[], FlixelOutline,
+   * boolean)}, bent by joint matrices that were uploaded with {@link #uploadJoints(float[], int)}.
+   *
+   * @param joints The offset {@link #uploadJoints(float[], int)} returned, or -1 to draw the mesh unbent (a mesh that
+   *     is not skinned is always drawn unbent).
+   * @param bounds The box to cull and sort with, in the space {@code world} places, instead of the mesh's own bounds
+   *     (a skinned mesh moves away from them), or {@code null} for the mesh's bounds.
+   */
+  void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
+      @Nullable FlixelOutline outline, boolean receives, long joints, @Nullable FlixelBox3 bounds) {
     if (shadowPass) {
-      submitShadow(mesh, material, world, mirrored, extras);
+      submitShadow(mesh, material, world, mirrored, extras, joints, bounds);
       return;
     }
     drawCount++;
@@ -474,7 +513,7 @@ public final class FlixelRenderer3d {
     // A blended surface would show its hull through itself, so it never gets an outline.
     boolean outlined = !blended && line.isEnabled();
     if (frustum != null || blended) {
-      mesh.getBounds().transform(world, worldBox);
+      (bounds != null ? bounds : mesh.getBounds()).transform(world, worldBox);
       if (outlined && !line.isPixels() && !worldBox.isEmpty()) {
         float t = line.getThickness();
         worldBox.set(worldBox.getMinX() - t, worldBox.getMinY() - t, worldBox.getMinZ() - t, worldBox.getMaxX() + t,
@@ -486,16 +525,40 @@ public final class FlixelRenderer3d {
       }
     }
     if (blended) {
-      keepBlended(mesh, material, world, mirrored, extras, receives);
+      keepBlended(mesh, material, world, mirrored, extras, receives, joints);
       return;
     }
-    boolean drawn = record(mesh, material, world, mirrored, extras, 0, receives);
+    boolean drawn = record(mesh, material, world, mirrored, extras, 0, receives, joints);
     if (outlined) {
       outlineCount++;
       if (drawn) {
-        recordOutline(mesh, material, world, mirrored, extras, line, receives);
+        recordOutline(mesh, material, world, mirrored, extras, line, receives, joints);
       }
     }
+  }
+
+  /**
+   * Copies the joint matrices of a skinned draw into the uniform ring, so every primitive of the skin (in the scene
+   * and in its shadow pass) can be bent by them with one dynamic offset.
+   *
+   * @param palette The matrices, 16 floats each.
+   * @param count The number of matrices, at most {@value FlixelWgsl3d#MAX_JOINTS}.
+   * @return The offset to pass to {@link #submit(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean, float[],
+   *     FlixelOutline, boolean, long, FlixelBox3)}: 0 when nothing is recorded (the draws are only counted), or -1
+   *     when the ring is full this frame.
+   */
+  long uploadJoints(float[] palette, int count) {
+    if (!recording) {
+      return 0L;
+    }
+    long offset = allocator.allocate(count * 64L, uniformAlignment);
+    // The binding always spans the whole window, so the window must fit in the ring too.
+    if (offset < 0L || offset + FlixelWgsl3d.JOINTS_SIZE > ringBytes) {
+      overflow();
+      return -1L;
+    }
+    queue.writeBuffer(ring, offset, palette, 0, count * 16);
+    return offset;
   }
 
   /**
@@ -504,7 +567,7 @@ public final class FlixelRenderer3d {
    * @return {@code true} when a draw command was recorded.
    */
   private boolean record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras, int extrasAt, boolean receives) {
+      float[] extras, int extrasAt, boolean receives, long joints) {
     if (drawLog != null) {
       drawLog.add(material);
     }
@@ -519,7 +582,7 @@ public final class FlixelRenderer3d {
       return false;
     }
     int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
-    int layout = mesh.hasTangents() ? LAYOUT_TANGENT : LAYOUT_PLAIN;
+    int layout = layoutOf(mesh, joints);
     GpuRenderPipeline pipeline = getPipeline(shader, layout, cull, mirrored, material.getAlphaMode());
     GpuBindGroup group = pipeline != null ? prepareMaterial(material, shader) : null;
     if (group == null) {
@@ -538,17 +601,25 @@ public final class FlixelRenderer3d {
     }
     dynamicOffsets[0] = (int) frameOffset;
     dynamicOffsets[1] = (int) objectOffset;
+    dynamicOffsets[2] = layout >= LAYOUT_SKINNED ? (int) joints : 0;
     lastGroup = group;
-    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 2);
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 3);
     if (material.shaderGroup != null) {
       pass.setBindGroup(FlixelWgsl3d.SHADER_GROUP, material.shaderGroup);
     }
     GpuBuffer vertices = mesh.getVertexBuffer();
     GpuBuffer indices = mesh.getIndexBuffer();
     pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
-    if (layout == LAYOUT_TANGENT) {
+    int slot = 1;
+    if (layout == LAYOUT_TANGENT || layout == LAYOUT_SKINNED_TANGENT) {
       GpuBuffer tangents = mesh.getTangentBuffer();
-      pass.setVertexBuffer(1, tangents, 0L, tangents.getSize());
+      pass.setVertexBuffer(slot++, tangents, 0L, tangents.getSize());
+    }
+    if (layout >= LAYOUT_SKINNED) {
+      GpuBuffer jointBuffer = mesh.getJointBuffer();
+      GpuBuffer weightBuffer = mesh.getWeightBuffer();
+      pass.setVertexBuffer(slot, jointBuffer, 0L, jointBuffer.getSize());
+      pass.setVertexBuffer(slot + 1, weightBuffer, 0L, weightBuffer.getSize());
     }
     pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
     pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
@@ -562,12 +633,12 @@ public final class FlixelRenderer3d {
    * uniform.
    */
   private void recordOutline(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras, FlixelOutline line, boolean receives) {
+      float[] extras, FlixelOutline line, boolean receives, long joints) {
     FlixelShader3d hull = FlixelShader3d.outline();
     if (!hull.isValid() || !prepareShader(hull)) {
       return;
     }
-    int layout = mesh.hasTangents() ? LAYOUT_TANGENT : LAYOUT_PLAIN;
+    int layout = layoutOf(mesh, joints);
     GpuRenderPipeline pipeline = getPipeline(hull, layout, CULL_FRONT, mirrored, material.getAlphaMode());
     if (pipeline == null) {
       return;
@@ -595,9 +666,10 @@ public final class FlixelRenderer3d {
     }
     dynamicOffsets[0] = (int) frameOffset;
     dynamicOffsets[1] = (int) objectOffset;
+    dynamicOffsets[2] = layout >= LAYOUT_SKINNED ? (int) joints : 0;
     // The outline shader has no bind group 1 of its own, and the vertex and index buffers of the mesh are still
     // bound from the draw before, so only group 0 changes.
-    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 2);
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, lastGroup, dynamicOffsets, 3);
     pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
     frameDraws++;
   }
@@ -607,14 +679,14 @@ public final class FlixelRenderer3d {
    * outside what the light's map covers. Blended meshes cast no shadow.
    */
   private void submitShadow(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras) {
+      float[] extras, long joints, @Nullable FlixelBox3 bounds) {
     shadowDrawCount++;
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()
         || material.getAlphaMode() == FlixelMaterial.AlphaMode.BLEND || !material.getShader().isValid()) {
       return;
     }
     if (frustum != null) {
-      mesh.getBounds().transform(world, worldBox);
+      (bounds != null ? bounds : mesh.getBounds()).transform(world, worldBox);
       if (frustum.testBox(worldBox) == FlixelFrustum.Result.OUTSIDE) {
         shadowCulledCount++;
         return;
@@ -685,6 +757,7 @@ public final class FlixelRenderer3d {
       growRing();
     }
     ringFull = false;
+    frameId++;
     frameDraws = 0;
     shadowFrameDraws = 0;
     // The shadow map shrinks back once no scene needs it as large, or to one pixel when no scene draws shadows.
@@ -757,6 +830,7 @@ public final class FlixelRenderer3d {
    * @param target The scene whose children to walk.
    */
   void countScene(@NotNull FlixelScene3d target) {
+    frameId++;
     FlixelCamera3d camera = target.getCamera();
     if (target.getHeight() > 0f) {
       camera.setAspect(target.getWidth() / target.getHeight());
@@ -900,9 +974,10 @@ public final class FlixelRenderer3d {
    * measured from the center of {@link #worldBox}, which holds the mesh's box in the world.
    */
   private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras, boolean receives) {
+      float[] extras, boolean receives, long joints) {
     if (blendCount == blendMeshes.length) {
       int size = blendCount * 2;
+      blendJoints = Arrays.copyOf(blendJoints, size);
       blendMeshes = Arrays.copyOf(blendMeshes, size);
       blendMaterials = Arrays.copyOf(blendMaterials, size);
       blendWorlds = newMatrices(Arrays.copyOf(blendWorlds, size), blendCount);
@@ -926,6 +1001,7 @@ public final class FlixelRenderer3d {
     blendDistances[i] = distance;
     blendMirrored[i] = mirrored;
     blendReceives[i] = receives;
+    blendJoints[i] = joints;
     System.arraycopy(extras, 0, blendExtras, i * EXTRA_FLOATS, EXTRA_FLOATS);
   }
 
@@ -950,7 +1026,7 @@ public final class FlixelRenderer3d {
     for (int i = 0; i < count; i++) {
       int at = order[i];
       record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at], blendExtras,
-          at * EXTRA_FLOATS, blendReceives[at]);
+          at * EXTRA_FLOATS, blendReceives[at], blendJoints[at]);
     }
   }
 
@@ -1048,6 +1124,8 @@ public final class FlixelRenderer3d {
     compare.binding = FlixelWgsl3d.SHADOW_SAMPLER_BINDING;
     compare.visibility = GpuShaderStage.FRAGMENT;
     compare.sampler.type = GpuSamplerBindingType.COMPARISON;
+    setUniformEntry(e[FlixelWgsl3d.JOINTS_BINDING], FlixelWgsl3d.JOINTS_BINDING, FlixelWgsl3d.JOINTS_SIZE, true);
+    e[FlixelWgsl3d.JOINTS_BINDING].visibility = GpuShaderStage.VERTEX;
     frameworkLayout = current.createBindGroupLayout(layoutDescriptor);
     // Linear filtering makes each comparison blend the results of 4 map pixels, which smooths the filter's steps.
     samplerDescriptor.reset();
@@ -1441,13 +1519,11 @@ public final class FlixelRenderer3d {
     pipelineDescriptor.label = shader.getLabel();
     pipelineDescriptor.layout = shader.pipelineLayout;
     pipelineDescriptor.vertex.module = shader.module;
-    String entry = shader.getVertexEntry();
-    boolean tangents = layout == LAYOUT_TANGENT;
-    // A shader without its own vs_main gets the default entry point that also reads the tangent; a custom vs_main
-    // ignores the second buffer.
-    pipelineDescriptor.vertex.entryPoint = tangents && FlixelWgsl3d.DEFAULT_VERTEX_ENTRY.equals(entry)
-        ? FlixelWgsl3d.TANGENT_VERTEX_ENTRY : entry;
-    pipelineDescriptor.vertex.bufferCount = tangents ? 2 : 1;
+    pipelineDescriptor.vertex.entryPoint = vertexEntryFor(shader, layout);
+    GpuVertexBufferLayout[] buffers = layout == LAYOUT_SKINNED ? skinnedBuffers
+        : layout == LAYOUT_SKINNED_TANGENT ? skinnedTangentBuffers : plainBuffers;
+    pipelineDescriptor.vertex.buffers = buffers;
+    pipelineDescriptor.vertex.bufferCount = layout == LAYOUT_PLAIN ? 1 : layout == LAYOUT_TANGENT ? 2 : buffers.length;
     pipelineDescriptor.primitive.cullMode = cullMode(cull);
     pipelineDescriptor.primitive.frontFace = mirrored ? GpuFrontFace.CW : GpuFrontFace.CCW;
     boolean blend = mode == FlixelMaterial.AlphaMode.BLEND;
@@ -1465,6 +1541,43 @@ public final class FlixelRenderer3d {
       pipelines.put(key, pipeline);
     }
     return pipeline;
+  }
+
+  /**
+   * Returns the vertex entry point a pipeline for a shader and a vertex layout runs. A shader without its own vertex
+   * entry gets the preamble's entry for the layout (which also reads the tangent, or bends the vertex, or both); a
+   * custom {@code vs_main} ignores the extra buffers, and a custom {@code vs_skinned} is used for skinned layouts.
+   *
+   * @param shader The shader.
+   * @param layout One of the {@code LAYOUT_} values.
+   * @return The entry point's name.
+   */
+  static String vertexEntryFor(FlixelShader3d shader, int layout) {
+    boolean tangents = layout == LAYOUT_TANGENT || layout == LAYOUT_SKINNED_TANGENT;
+    String entry = layout >= LAYOUT_SKINNED ? shader.getSkinnedVertexEntry() : shader.getVertexEntry();
+    if (tangents && FlixelWgsl3d.DEFAULT_VERTEX_ENTRY.equals(entry)) {
+      return FlixelWgsl3d.TANGENT_VERTEX_ENTRY;
+    }
+    if (tangents && FlixelWgsl3d.DEFAULT_SKINNED_VERTEX_ENTRY.equals(entry)) {
+      return FlixelWgsl3d.SKINNED_TANGENT_VERTEX_ENTRY;
+    }
+    return entry;
+  }
+
+  /**
+   * Returns the vertex layout a mesh is drawn with: skinned only when it carries joints and weights and its joint
+   * matrices were uploaded, with tangents when it carries them.
+   *
+   * @param mesh The mesh.
+   * @param joints The offset of its joint matrices, or -1.
+   * @return One of the {@code LAYOUT_} values.
+   */
+  static int layoutOf(FlixelMesh mesh, long joints) {
+    boolean skinned = joints >= 0L && mesh.isSkinned();
+    if (mesh.hasTangents()) {
+      return skinned ? LAYOUT_SKINNED_TANGENT : LAYOUT_TANGENT;
+    }
+    return skinned ? LAYOUT_SKINNED : LAYOUT_PLAIN;
   }
 
   /**
@@ -1509,7 +1622,7 @@ public final class FlixelRenderer3d {
   /**
    * Builds the number a pipeline is cached under, like
    * {@link #pipelineKey(FlixelShader3d, int, boolean, FlixelMaterial.AlphaMode)}, for a vertex layout:
-   * {@link #LAYOUT_PLAIN} or {@link #LAYOUT_TANGENT}.
+   * {@link #LAYOUT_PLAIN}, {@link #LAYOUT_TANGENT}, {@link #LAYOUT_SKINNED} or {@link #LAYOUT_SKINNED_TANGENT}.
    */
   static long pipelineKey(FlixelShader3d shader, int layout, int cull, boolean mirrored,
       FlixelMaterial.AlphaMode mode) {
@@ -1623,6 +1736,10 @@ public final class FlixelRenderer3d {
       entries[FlixelWgsl3d.SHADOW_MAP_BINDING].textureView = shadowView;
       entries[FlixelWgsl3d.SHADOW_SAMPLER_BINDING].binding = FlixelWgsl3d.SHADOW_SAMPLER_BINDING;
       entries[FlixelWgsl3d.SHADOW_SAMPLER_BINDING].sampler = shadowSampler;
+      entries[FlixelWgsl3d.JOINTS_BINDING].binding = FlixelWgsl3d.JOINTS_BINDING;
+      entries[FlixelWgsl3d.JOINTS_BINDING].buffer = ring;
+      entries[FlixelWgsl3d.JOINTS_BINDING].offset = 0L;
+      entries[FlixelWgsl3d.JOINTS_BINDING].size = FlixelWgsl3d.JOINTS_SIZE;
       group = device.createBindGroup(groupDescriptor);
       material.frameworkGroups[slot] = group;
       material.boundSamplers[slot] = sampler;
@@ -2019,6 +2136,11 @@ public final class FlixelRenderer3d {
 
   int getGeneration() {
     return generation;
+  }
+
+  /** Returns a number that changes every frame, so draws can tell whether they already did something this frame. */
+  int getFrameId() {
+    return frameId;
   }
 
   /** Returns how many meshes were asked to draw in the shadow pass of the last scene that had one. */

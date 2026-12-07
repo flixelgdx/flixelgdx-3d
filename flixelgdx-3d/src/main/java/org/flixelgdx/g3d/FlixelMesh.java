@@ -133,6 +133,10 @@ public class FlixelMesh {
   private GpuBuffer indexBuffer;
   @Nullable
   private GpuBuffer tangentBuffer;
+  @Nullable
+  private GpuBuffer jointBuffer;
+  @Nullable
+  private GpuBuffer weightBuffer;
   private int generation;
 
   private boolean destroyed;
@@ -639,7 +643,8 @@ public class FlixelMesh {
       return false;
     }
     if (vertexBuffer != null && generation == deviceGeneration) {
-      return tangents == null || tangentBuffer != null || uploadTangents(device, queue, descriptor);
+      return (tangents == null || tangentBuffer != null || uploadTangents(device, queue, descriptor))
+          && (joints == null || jointBuffer != null || uploadSkin(device, queue, descriptor));
     }
     releaseBuffers();
     descriptor.reset();
@@ -659,7 +664,38 @@ public class FlixelMesh {
     queue.writeBuffer(vertexBuffer, 0L, vertices, 0, vertices.length);
     queue.writeBuffer(indexBuffer, 0L, indices, 0, indices.length);
     generation = deviceGeneration;
-    return tangents == null || uploadTangents(device, queue, descriptor);
+    return (tangents == null || uploadTangents(device, queue, descriptor))
+        && (joints == null || uploadSkin(device, queue, descriptor));
+  }
+
+  // Uploads the joints and weights into two buffers of their own, next to the vertices.
+  private boolean uploadSkin(GpuDevice device, GpuQueue queue, GpuBufferDescriptor descriptor) {
+    short[] jointData = joints;
+    float[] weightData = weights;
+    descriptor.reset();
+    descriptor.label = "flixel3d mesh joints";
+    descriptor.usage = GpuBufferUsage.VERTEX | GpuBufferUsage.COPY_DST;
+    descriptor.size = (long) jointData.length * 2L;
+    jointBuffer = device.createBuffer(descriptor);
+    descriptor.reset();
+    descriptor.label = "flixel3d mesh weights";
+    descriptor.usage = GpuBufferUsage.VERTEX | GpuBufferUsage.COPY_DST;
+    descriptor.size = (long) weightData.length * 4L;
+    weightBuffer = device.createBuffer(descriptor);
+    if (jointBuffer == null || weightBuffer == null) {
+      if (jointBuffer != null) {
+        jointBuffer.release();
+        jointBuffer = null;
+      }
+      if (weightBuffer != null) {
+        weightBuffer.release();
+        weightBuffer = null;
+      }
+      return false;
+    }
+    queue.writeBuffer(jointBuffer, 0L, jointData, 0, jointData.length);
+    queue.writeBuffer(weightBuffer, 0L, weightData, 0, weightData.length);
+    return true;
   }
 
   // Uploads the tangents into their own buffer, next to the vertices.
@@ -689,6 +725,14 @@ public class FlixelMesh {
     if (tangentBuffer != null) {
       tangentBuffer.release();
       tangentBuffer = null;
+    }
+    if (jointBuffer != null) {
+      jointBuffer.release();
+      jointBuffer = null;
+    }
+    if (weightBuffer != null) {
+      weightBuffer.release();
+      weightBuffer = null;
     }
   }
 
@@ -760,6 +804,16 @@ public class FlixelMesh {
   @Nullable
   GpuBuffer getTangentBuffer() {
     return tangentBuffer;
+  }
+
+  @Nullable
+  GpuBuffer getJointBuffer() {
+    return jointBuffer;
+  }
+
+  @Nullable
+  GpuBuffer getWeightBuffer() {
+    return weightBuffer;
   }
 
   /**

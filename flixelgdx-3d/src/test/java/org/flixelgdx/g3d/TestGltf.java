@@ -318,6 +318,45 @@ final class TestGltf {
   }
 
   /**
+   * A skinned strip two meters tall made of two quads, bent by two joints: the bottom row follows the upper joint (at
+   * the origin), the middle row both, and the top row the lower joint (one meter up). The body node shows it and the
+   * root holds the body and the joints. The clip Bend turns the lower joint a quarter around +z in one second.
+   *
+   * @param tangents Whether the strip carries a TANGENT attribute.
+   * @param material The material object of the strip, or an empty string for none.
+   * @return The JSON text.
+   */
+  static String skinnedStrip(boolean tangents, String material) {
+    Data data = new Data();
+    int positions = data.floats("VEC3", -0.5f, 0f, 0f, 0.5f, 0f, 0f, -0.5f, 1f, 0f, 0.5f, 1f, 0f, -0.5f, 2f, 0f, 0.5f,
+        2f, 0f);
+    int normals = data.floats("VEC3", 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f);
+    int uvs = data.floats("VEC2", 0f, 1f, 1f, 1f, 0f, 0.5f, 1f, 0.5f, 0f, 0f, 1f, 0f);
+    int tangentAccessor = data.floats("VEC4", 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f,
+        0f, 1f, 1f, 0f, 0f, 1f);
+    int joints = data.add(bytes(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), 5121, 6,
+        "VEC4", false);
+    int weights = data.floats("VEC4", 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0.5f, 0.5f, 0f, 0f, 0.5f, 0.5f, 0f, 0f, 1f, 0f,
+        0f, 0f, 1f, 0f, 0f, 0f);
+    int indices = data.add(shorts(0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4), 5123, 12, "SCALAR", false);
+    int inverseBinds = data.floats("MAT4", 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f,
+        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, -1f, 0f, 1f);
+    int times = data.floats("SCALAR", 0f, 1f);
+    float s = (float) Math.sin(Math.PI / 4);
+    int turns = data.floats("VEC4", 0f, 0f, 0f, 1f, 0f, 0f, s, s);
+    String mesh = "{\"primitives\":[{\"attributes\":{\"POSITION\":" + positions + ",\"NORMAL\":" + normals
+        + ",\"TEXCOORD_0\":" + uvs + (tangents ? ",\"TANGENT\":" + tangentAccessor : "") + ",\"JOINTS_0\":"
+        + joints + ",\"WEIGHTS_0\":" + weights + "},\"indices\":" + indices
+        + (material.isEmpty() ? "" : ",\"material\":0") + "}]}";
+    return data.json("{\"name\":\"root\",\"children\":[1,2]},{\"name\":\"body\",\"mesh\":0,\"skin\":0},"
+        + "{\"name\":\"upper\",\"children\":[3]},{\"name\":\"lower\",\"translation\":[0,1,0]}", mesh,
+        ",\"skins\":[{\"joints\":[2,3],\"inverseBindMatrices\":" + inverseBinds + "}]"
+            + (material.isEmpty() ? "" : ",\"materials\":[" + material + "]")
+            + ",\"animations\":[{\"name\":\"Bend\",\"samplers\":[{\"input\":" + times + ",\"output\":" + turns
+            + "}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":3,\"path\":\"rotation\"}}]}]");
+  }
+
+  /**
    * Collects the binary data of a test file: every part becomes its own buffer view and accessor, in the order it is
    * added, and the whole buffer is written as a base64 URI.
    */

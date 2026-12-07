@@ -89,6 +89,11 @@ import java.util.Objects;
  * fox.animation.play("Run");
  * }</pre>
  *
+ * <p>Skinned meshes (a character's body bent by its skeleton) are bent on the GPU: each frame the model works out one
+ * matrix per joint from where the animation put the joints, uploads them once, and every primitive of the skin (and its
+ * shadow) is bent by them. Frustum culling uses the box around every joint's share of the mesh, moved with its joint,
+ * which always holds the bent mesh. The hitbox and precise raycasts still use the pose the mesh was modeled in.
+ *
  * <h2>Hitbox</h2>
  *
  * <p>Like a sprite that takes the size of its graphic, a model sizes its hitbox (see {@link FlixelObject3d}) to the
@@ -110,6 +115,13 @@ public class FlixelModel extends FlixelObject3d {
   private static final FlixelMatrix SCRATCH_INVERSE = new FlixelMatrix();
   private static final FlixelRay LOCAL_RAY = new FlixelRay();
   private static final FlixelVector3 SCRATCH_VECTOR = new FlixelVector3();
+  private static final FlixelMatrix SCRATCH_JOINT = new FlixelMatrix();
+  private static final FlixelMatrix SCRATCH_BIND = new FlixelMatrix();
+  private static final FlixelBox3 SCRATCH_JOINT_BOX = new FlixelBox3();
+  private static final float[][] NO_PALETTES = {};
+  private static final long[] NO_OFFSETS = {};
+  private static final int[] NO_FRAMES = {};
+  private static final FlixelBox3[] NO_BOXES = {};
 
   /**
    * Plays the animation clips of the loaded model file on this model, like a sprite's {@code animation} plays its
@@ -136,6 +148,12 @@ public class FlixelModel extends FlixelObject3d {
   private final FlixelOutline outline = new FlixelOutline();
   private FlixelModelNode[] nodes = NO_NODES;
   private FlixelMaterial[] partMaterials = NO_MATERIALS;
+  // For every skinned node of a loaded file (null for the others): its joint matrices, where they were uploaded, the
+  // frame they were computed in, and the box around the bent mesh in the node's space.
+  private float[][] palettes = NO_PALETTES;
+  private long[] paletteOffsets = NO_OFFSETS;
+  private int[] paletteFrames = NO_FRAMES;
+  private FlixelBox3[] skinBounds = NO_BOXES;
 
   private boolean ownsData;
 
@@ -257,15 +275,70 @@ public class FlixelModel extends FlixelObject3d {
       FlixelModelNode node = all[i];
       FlixelMatrix world = node.getWorldMatrix();
       boolean mirrored = node.isWorldMirrored();
+      long joints = -1L;
+      FlixelBox3 bounds = null;
+      if (palettes[i] != null) {
+        joints = poseSkin(renderer, shown, i);
+        if (joints < 0L) {
+          // The uniform ring is full this frame, or the node is squashed flat; either way there is nothing to draw.
+          continue;
+        }
+        bounds = skinBounds[i];
+      }
       int first = shown.getMeshFirstPrimitive(meshIndex);
       int end = first + shown.getMeshPrimitiveCount(meshIndex);
       for (int p = first; p < end; p++) {
         FlixelMaterial part = partMaterials[p];
         if (part != null) {
-          renderer.submit(shown.getPrimitive(p), part, world, mirrored, FlixelRenderer3d.PLAIN_EXTRAS, line, receives);
+          renderer.submit(shown.getPrimitive(p), part, world, mirrored, FlixelRenderer3d.PLAIN_EXTRAS, line, receives,
+              joints, bounds);
         }
       }
     }
+  }
+
+  /**
+   * Works out the joint matrices of a skinned node once per frame and uploads them: for each joint, the inverse of the
+   * node's world matrix, times the joint's world matrix, times its inverse bind matrix. The box around the bent mesh
+   * is the box around every joint's box (see {@link FlixelModelData#addJointBoxes(float[], short[], float[], float[],
+   * float[])}), which is measured in the joint's bind space, moved by the inverse of the node's world matrix times the
+   * joint's world matrix.
+   *
+   * @return The offset of the matrices in the renderer's ring, or -1 when they cannot be used this frame.
+   */
+  private long poseSkin(FlixelRenderer3d renderer, FlixelModelData shown, int node) {
+    int frame = renderer.getFrameId();
+    if (paletteFrames[node] == frame) {
+      return paletteOffsets[node];
+    }
+    paletteFrames[node] = frame;
+    paletteOffsets[node] = -1L;
+    if (!FlixelMatrix3d.invert(nodes[node].getWorldMatrix(), SCRATCH_INVERSE)) {
+      return -1L;
+    }
+    int skin = shown.getNodeSkin(node);
+    float[] palette = palettes[node];
+    float[] inverseBinds = shown.getSkinInverseBinds(skin);
+    float[] boxes = shown.getNodeJointBoxes(node);
+    FlixelBox3 bounds = skinBounds[node].clear();
+    FlixelMatrix joint = SCRATCH_JOINT;
+    for (int j = 0, n = palette.length / 16; j < n; j++) {
+      // The joint's world matrix seen from the node first; its bind space box moves with exactly that.
+      FlixelMatrix3d.mul(SCRATCH_INVERSE, nodes[shown.getSkinJoint(skin, j)].getWorldMatrix(), joint);
+      int b = j * 6;
+      if (boxes != null && boxes[b] <= boxes[b + 3]) {
+        SCRATCH_JOINT_BOX.set(boxes[b], boxes[b + 1], boxes[b + 2], boxes[b + 3], boxes[b + 4], boxes[b + 5])
+            .transform(joint, SCRATCH_JOINT_BOX);
+        bounds.extend(SCRATCH_JOINT_BOX.getMinX(), SCRATCH_JOINT_BOX.getMinY(), SCRATCH_JOINT_BOX.getMinZ())
+            .extend(SCRATCH_JOINT_BOX.getMaxX(), SCRATCH_JOINT_BOX.getMaxY(), SCRATCH_JOINT_BOX.getMaxZ());
+      }
+      System.arraycopy(inverseBinds, j * 16, SCRATCH_BIND.val, 0, 16);
+      FlixelMatrix3d.mul(joint, SCRATCH_BIND, joint);
+      System.arraycopy(joint.val, 0, palette, j * 16, 16);
+    }
+    long offset = renderer.uploadJoints(palette, palette.length / 16);
+    paletteOffsets[node] = offset;
+    return offset;
   }
 
   /**
@@ -520,12 +593,53 @@ public class FlixelModel extends FlixelObject3d {
       parts[p] = loaded.getPrimitiveMaterial(p);
     }
     partMaterials = parts;
+    preparePalettes(loaded);
     animation.attach(loaded);
     updateHitbox();
   }
 
+  // Makes room for the joint matrices of every node that shows a skinned mesh with a skin a draw can bend.
+  @SuppressWarnings("jlint:hot-path-allocation")
+  private void preparePalettes(FlixelModelData loaded) {
+    int count = loaded.getNodeCount();
+    palettes = new float[count][];
+    paletteOffsets = new long[count];
+    paletteFrames = new int[count];
+    skinBounds = new FlixelBox3[count];
+    for (int i = 0; i < count; i++) {
+      paletteFrames[i] = -1;
+      int skin = loaded.getNodeSkin(i);
+      int meshIndex = loaded.getNodeMesh(i);
+      if (skin < 0 || meshIndex < 0 || !hasSkinnedPrimitive(loaded, meshIndex)) {
+        continue;
+      }
+      int joints = loaded.getSkinJointCount(skin);
+      if (joints > FlixelWgsl3d.MAX_JOINTS) {
+        Flixel.warn("Node {} of '{}' is skinned with {} joints, more than the {} one draw can bend, so it is drawn in "
+            + "the pose it was modeled in.", i, loaded.getPath(), joints, FlixelWgsl3d.MAX_JOINTS);
+        continue;
+      }
+      palettes[i] = new float[joints * 16];
+      skinBounds[i] = new FlixelBox3();
+    }
+  }
+
+  private static boolean hasSkinnedPrimitive(FlixelModelData loaded, int meshIndex) {
+    int first = loaded.getMeshFirstPrimitive(meshIndex);
+    for (int p = first; p < first + loaded.getMeshPrimitiveCount(meshIndex); p++) {
+      if (loaded.getPrimitive(p).isSkinned()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void releaseData() {
     animation.detach();
+    palettes = NO_PALETTES;
+    paletteOffsets = NO_OFFSETS;
+    paletteFrames = NO_FRAMES;
+    skinBounds = NO_BOXES;
     for (FlixelModelNode node : nodes) {
       node.destroy();
     }
@@ -833,6 +947,27 @@ public class FlixelModel extends FlixelObject3d {
    */
   public @NotNull FlixelModelNode getNode(int index) {
     return nodes[index];
+  }
+
+  /**
+   * Returns the joint matrices a skinned node was last drawn with, 16 floats per joint. Used by tests.
+   *
+   * @param node The node index.
+   * @return The matrices, or {@code null} when the node is not drawn skinned.
+   */
+  float @Nullable [] getJointMatrices(int node) {
+    return palettes[node];
+  }
+
+  /**
+   * Returns the box around a skinned node's bent mesh, in the node's space, as it was last drawn. Used by tests.
+   *
+   * @param node The node index.
+   * @return The box, or {@code null} when the node is not drawn skinned.
+   */
+  @Nullable
+  FlixelBox3 getSkinBounds(int node) {
+    return skinBounds[node];
   }
 
   /**

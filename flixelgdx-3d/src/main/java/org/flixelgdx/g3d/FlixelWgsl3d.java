@@ -41,7 +41,9 @@ import java.util.Arrays;
  *   <li>{@code Flixel3dVertexInput} and {@code Flixel3dVertexOutput}, the structs that carry a vertex (position,
  *       normal and texture coordinate) through the pipeline, and {@code Flixel3dTangentVertexInput}, the vertex of a
  *       mesh that also carries tangents (in a second vertex buffer, at location 3). The output also holds the
- *       world-space tangent, filled by {@value #TANGENT_VERTEX_ENTRY} and zero otherwise.</li>
+ *       world-space tangent, filled by {@value #TANGENT_VERTEX_ENTRY} and zero otherwise.
+ *       {@code Flixel3dSkinnedVertexInput} and {@code Flixel3dSkinnedTangentVertexInput} add the four joints and
+ *       weights of a skinned mesh (in two more vertex buffers, at locations 4 and 5).</li>
  *   <li>Bind group 0, owned by the renderer: {@code flixelFrame} (camera matrices, camera position, ambient color,
  *       lights, fog and the size of the scene's color target), {@code flixelObject} (the model and normal matrices,
  *       the tint and texture coordinate transform of one draw, which sprites use to show one frame of a sheet, and
@@ -51,8 +53,11 @@ import java.util.Arrays;
  *       {@link FlixelMaterial#pbr(FlixelColor)}), {@code flixelTexture} (the base color texture),
  *       {@code flixelSampler} (shared by every texture of the material), {@code flixelMetallicRoughnessTexture},
  *       {@code flixelNormalTexture}, {@code flixelOcclusionTexture} and {@code flixelEmissiveTexture}, which hold a
- *       neutral pixel (white, or a flat normal) when the material has no such texture, and {@code flixelShadowMap}
- *       with its comparison sampler {@code flixelShadowSampler}.</li>
+ *       neutral pixel (white, or a flat normal) when the material has no such texture, {@code flixelShadowMap}
+ *       with its comparison sampler {@code flixelShadowSampler}, and {@code flixelJoints}, the joint matrices of a
+ *       skinned draw.</li>
+ *   <li>The skinning helper {@code flixel3d_skin_matrix(joints, weights)} and the default vertex entry points for
+ *       skinned meshes, {@value #DEFAULT_SKINNED_VERTEX_ENTRY} and {@value #SKINNED_TANGENT_VERTEX_ENTRY}.</li>
  *   <li>The shadow helper {@code flixel3d_shadow(worldPosition, normal)}, how much of the scene's shadow-casting light
  *       ({@code flixelFrame.lights[flixelFrame.shadowLight]}, when {@code flixelFrame.shadowLight} is not -1) reaches
  *       a point. {@code flixel3d_light(...)}, {@code flixel3d_toon_light(...)} and {@code flixel3d_pbr_light(...)}
@@ -78,8 +83,9 @@ import java.util.Arrays;
  *
  * <p>Your file supplies the rest. It must contain a fragment entry point named {@value #FRAGMENT_ENTRY}. It may
  * contain a vertex entry point named {@value #VERTEX_ENTRY}; when it does not, {@value #DEFAULT_VERTEX_ENTRY} is
- * used. Bind group 1 is yours, exactly like in a 2D shader: declare a single uniform struct at
- * {@code @group(1) @binding(0)} and set its members by name with
+ * used. It may also contain a vertex entry point for skinned meshes named {@value #SKINNED_VERTEX_ENTRY}; without it,
+ * a file with a {@value #VERTEX_ENTRY} draws skinned meshes unbent. Bind group 1 is yours, exactly like in a 2D
+ * shader: declare a single uniform struct at {@code @group(1) @binding(0)} and set its members by name with
  * {@link FlixelMaterial#setUniform(String, float)} and friends.
  *
  * <p>A shader that tints the toon light of its material with a color of its own looks like this:
@@ -191,6 +197,7 @@ public final class FlixelWgsl3d {
           //   binding 8: the emissive texture (a white pixel when there is none)
           //   binding 9: the shadow map of the scene's shadow-casting light (a placeholder when no light casts shadows)
           //   binding 10: the comparison sampler that reads the shadow map
+          //   binding 11: Flixel3dJoints uniform (the joint matrices of a skinned draw; vertex stage only)
           //
           // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
           // by name from Java with FlixelMaterial.setUniform(...).
@@ -199,6 +206,11 @@ public final class FlixelWgsl3d {
           // vs_main; when it does not, the default flixel3d_vs below is used, or flixel3d_vs_tangent for meshes that carry
           // tangents (FlixelMesh.hasTangents()). Tangents come in a second vertex buffer at location 3, so a custom vs_main works
           // with every mesh as long as it does not read location 3.
+          //
+          // Skinned meshes (FlixelMesh.isSkinned()) bring their joints and weights in two more vertex buffers, at locations 4 and 5,
+          // and use flixel3d_vs_skinned (or flixel3d_vs_skinned_tangent), which bend every vertex with flixel3d_skin_matrix(...)
+          // before placing it. A shader file may define a vertex entry point named vs_skinned for skinned meshes; when it defines
+          // vs_main but no vs_skinned, its vs_main draws skinned meshes unbent, in the pose they were modeled in.
           //
           // fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
           // fragment entry point after the file, which calls fs_main, lowers the color to the scene's color depth with
@@ -366,6 +378,19 @@ public final class FlixelWgsl3d {
           @group(0) @binding(9) var flixelShadowMap: texture_depth_2d;
           @group(0) @binding(10) var flixelShadowSampler: sampler_comparison;
 
+          // The most joints one skin may have. The joint matrices of one skinned draw fill a 16 KB uniform window, which every
+          // WebGPU device can bind, compatibility mode included.
+          const FLIXEL3D_MAX_JOINTS: u32 = 256u;
+
+          // The joint matrices of a skinned draw. Each one carries a vertex from where the mesh was modeled to where its joint has
+          // moved it, in the space of the mesh's own node: the inverse of that node's world matrix, times the joint's world
+          // matrix, times the joint's inverse bind matrix. Draws that are not skinned leave it alone.
+          struct Flixel3dJoints {
+            matrices: array<mat4x4f, 256>,
+          }
+
+          @group(0) @binding(11) var<uniform> flixelJoints: Flixel3dJoints;
+
           // One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
           struct Flixel3dVertexInput {
             @location(0) position: vec3f,
@@ -413,6 +438,56 @@ public final class FlixelWgsl3d {
             let tangent = (flixelObject.model * vec4f(in.tangent.xyz, 0.0)).xyz;
             out.tangent = vec4f(tangent, select(1.0, -1.0, in.tangent.w < 0.0) * flixel3d_mirror_sign());
             return out;
+          }
+
+          // One vertex of a skinned mesh: the usual vertex, the four joints that pull it (their index in the skin) and how much each
+          // one pulls it (the weights add up to 1).
+          struct Flixel3dSkinnedVertexInput {
+            @location(0) position: vec3f,
+            @location(1) normal: vec3f,
+            @location(2) uv: vec2f,
+            @location(4) joints: vec4u,
+            @location(5) weights: vec4f,
+          }
+
+          // One vertex of a skinned mesh that also carries a tangent.
+          struct Flixel3dSkinnedTangentVertexInput {
+            @location(0) position: vec3f,
+            @location(1) normal: vec3f,
+            @location(2) uv: vec2f,
+            @location(3) tangent: vec4f,
+            @location(4) joints: vec4u,
+            @location(5) weights: vec4f,
+          }
+
+          // The default vertex entry point for skinned meshes: like flixel3d_vs, after bending the position and the normal with the
+          // vertex's joints.
+          @vertex
+          fn flixel3d_vs_skinned(in: Flixel3dSkinnedVertexInput) -> Flixel3dVertexOutput {
+            let skin = flixel3d_skin_matrix(in.joints, in.weights);
+            let world = flixelObject.model * (skin * vec4f(in.position, 1.0));
+            let normal = flixelObject.normal * (skin * vec4f(in.normal, 0.0)).xyz;
+            return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+          }
+
+          // The default vertex entry point for skinned meshes that carry tangents: like flixel3d_vs_tangent, after bending the
+          // position, the normal and the tangent with the vertex's joints.
+          @vertex
+          fn flixel3d_vs_skinned_tangent(in: Flixel3dSkinnedTangentVertexInput) -> Flixel3dVertexOutput {
+            let skin = flixel3d_skin_matrix(in.joints, in.weights);
+            let world = flixelObject.model * (skin * vec4f(in.position, 1.0));
+            let normal = flixelObject.normal * (skin * vec4f(in.normal, 0.0)).xyz;
+            var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+            let tangent = (flixelObject.model * (skin * vec4f(in.tangent.xyz, 0.0))).xyz;
+            out.tangent = vec4f(tangent, select(1.0, -1.0, in.tangent.w < 0.0) * flixel3d_mirror_sign());
+            return out;
+          }
+
+          // Returns the matrix that bends one skinned vertex: the matrices of its four joints, mixed by its weights. A custom
+          // vs_skinned multiplies the position (with w = 1) and the normal (with w = 0) by it before using them.
+          fn flixel3d_skin_matrix(joints: vec4u, weights: vec4f) -> mat4x4f {
+            return flixelJoints.matrices[joints.x] * weights.x + flixelJoints.matrices[joints.y] * weights.y
+                + flixelJoints.matrices[joints.z] * weights.z + flixelJoints.matrices[joints.w] * weights.w;
           }
 
           // Returns -1 when the model matrix mirrors the object (an odd number of negative scales), and 1 otherwise.
@@ -802,6 +877,24 @@ public final class FlixelWgsl3d {
    */
   public static final String TANGENT_VERTEX_ENTRY = "flixel3d_vs_tangent";
 
+  /**
+   * The name a 3D shader file gives its optional vertex entry point for skinned meshes ({@link FlixelMesh#isSkinned()}).
+   * It takes a {@code Flixel3dSkinnedVertexInput} and usually bends the vertex with {@code flixel3d_skin_matrix(...)}.
+   */
+  public static final String SKINNED_VERTEX_ENTRY = "vs_skinned";
+
+  /**
+   * The vertex entry point the preamble provides for skinned meshes, used when a shader file defines neither
+   * {@code vs_main} nor {@code vs_skinned}. It bends every vertex with its joints before placing it.
+   */
+  public static final String DEFAULT_SKINNED_VERTEX_ENTRY = "flixel3d_vs_skinned";
+
+  /**
+   * The vertex entry point the preamble provides for skinned meshes that also carry tangents, like
+   * {@value #DEFAULT_SKINNED_VERTEX_ENTRY} and {@value #TANGENT_VERTEX_ENTRY} together.
+   */
+  public static final String SKINNED_TANGENT_VERTEX_ENTRY = "flixel3d_vs_skinned_tangent";
+
   /** The bind group the renderer owns (frame, object, material, textures and sampler). */
   public static final int FRAMEWORK_GROUP = 0;
 
@@ -885,10 +978,29 @@ public final class FlixelWgsl3d {
   public static final int SHADOW_SAMPLER_BINDING = 10;
 
   /**
-   * The number of bindings in {@link #FRAMEWORK_GROUP}: three uniforms, five textures, a sampler, the shadow map and
-   * its comparison sampler.
+   * The binding of the joint matrices of a skinned draw ({@code flixelJoints}) in {@link #FRAMEWORK_GROUP}. It is a
+   * window of the renderer's uniform ring, bound with a dynamic offset like the frame and object uniforms, and only the
+   * vertex stage sees it.
    */
-  public static final int FRAMEWORK_BINDINGS = 11;
+  public static final int JOINTS_BINDING = 11;
+
+  /**
+   * The number of bindings in {@link #FRAMEWORK_GROUP}: three uniforms, five textures, a sampler, the shadow map, its
+   * comparison sampler and the joint matrices.
+   */
+  public static final int FRAMEWORK_BINDINGS = 12;
+
+  /**
+   * The most joints one skin may have, the {@code FLIXEL3D_MAX_JOINTS} constant of the preamble. A skinned node whose
+   * skin has more is drawn without bending.
+   */
+  public static final int MAX_JOINTS = 256;
+
+  /**
+   * The byte size of the {@code Flixel3dJoints} uniform at {@link #JOINTS_BINDING}: {@value #MAX_JOINTS} matrices of 64
+   * bytes. 16 KB is the largest uniform binding WebGPU promises on every device, compatibility mode included.
+   */
+  public static final int JOINTS_SIZE = MAX_JOINTS * 64;
 
   /** The byte offset of the outline size inside the object uniform. */
   public static final int OUTLINE_OFFSET = 160;
@@ -910,6 +1022,18 @@ public final class FlixelWgsl3d {
 
   /** The shader location of the tangent, in {@code Flixel3dTangentVertexInput}. */
   public static final int TANGENT_LOCATION = 3;
+
+  /** The byte size of the four joints of one vertex of a skinned mesh, in their own vertex buffer: a {@code uint16x4}. */
+  public static final int JOINTS_STRIDE = 8;
+
+  /** The byte size of the four weights of one vertex of a skinned mesh, in their own vertex buffer: a {@code vec4f}. */
+  public static final int WEIGHTS_STRIDE = 16;
+
+  /** The shader location of the joints, in {@code Flixel3dSkinnedVertexInput}. */
+  public static final int JOINTS_LOCATION = 4;
+
+  /** The shader location of the weights, in {@code Flixel3dSkinnedVertexInput}. */
+  public static final int WEIGHTS_LOCATION = 5;
 
   /** The name of the parameter {@value #ALPHA_FRAGMENT_ENTRY} adds when {@code fs_main} has no fragment position. */
   static final String FRAG_COORD = "flixel3d_frag_coord";
@@ -1064,6 +1188,21 @@ public final class FlixelWgsl3d {
   @NotNull
   public static String vertexEntryOf(@NotNull String userSource) {
     return FlixelWgsl.definesFunction(userSource, VERTEX_ENTRY) ? VERTEX_ENTRY : DEFAULT_VERTEX_ENTRY;
+  }
+
+  /**
+   * Returns the vertex entry point the GPU runs for a 3D shader file when it draws a skinned mesh without tangents.
+   *
+   * @param userSource The text of the {@code .wgsl} file.
+   * @return {@value #SKINNED_VERTEX_ENTRY} when the file defines it, else {@value #VERTEX_ENTRY} when the file defines
+   *     that (which draws the mesh unbent), else {@value #DEFAULT_SKINNED_VERTEX_ENTRY}.
+   */
+  @NotNull
+  public static String skinnedVertexEntryOf(@NotNull String userSource) {
+    if (FlixelWgsl.definesFunction(userSource, SKINNED_VERTEX_ENTRY)) {
+      return SKINNED_VERTEX_ENTRY;
+    }
+    return FlixelWgsl.definesFunction(userSource, VERTEX_ENTRY) ? VERTEX_ENTRY : DEFAULT_SKINNED_VERTEX_ENTRY;
   }
 
   /**

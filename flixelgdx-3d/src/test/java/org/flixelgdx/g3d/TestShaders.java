@@ -119,6 +119,27 @@ final class TestShaders {
       }
       """;
 
+  static final String SKINNED = """
+      @vertex
+      fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+        let world = flixelObject.model * vec4f(in.position, 1.0);
+        return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, in.normal, flixel3d_uv(in.uv));
+      }
+
+      @vertex
+      fn vs_skinned(in: Flixel3dSkinnedVertexInput) -> Flixel3dVertexOutput {
+        let skin = flixel3d_skin_matrix(in.joints, in.weights);
+        let world = flixelObject.model * (skin * vec4f(in.position, 1.0));
+        let normal = (skin * vec4f(in.normal, 0.0)).xyz;
+        return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        return flixel3d_base_color(flixel3d_texture_uv(in));
+      }
+      """;
+
   static final String BROKEN = """
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {

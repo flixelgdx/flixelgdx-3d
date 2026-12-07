@@ -90,12 +90,17 @@ class FlixelWgsl3dTest {
         p.getProperty("framework.binding." + FlixelWgsl3d.SHADOW_MAP_BINDING));
     assertEquals("sampler_comparison fragment",
         p.getProperty("framework.binding." + FlixelWgsl3d.SHADOW_SAMPLER_BINDING));
-    assertEquals(FlixelWgsl3d.FRAMEWORK_BINDINGS - 1, FlixelWgsl3d.SHADOW_SAMPLER_BINDING);
+    assertEquals("uniform " + FlixelWgsl3d.JOINTS_SIZE + " vertex",
+        p.getProperty("framework.binding." + FlixelWgsl3d.JOINTS_BINDING));
+    assertEquals(FlixelWgsl3d.SHADOW_SAMPLER_BINDING + 1, FlixelWgsl3d.JOINTS_BINDING);
+    assertEquals(FlixelWgsl3d.FRAMEWORK_BINDINGS - 1, FlixelWgsl3d.JOINTS_BINDING);
     assertEquals(null, p.getProperty("framework.binding." + FlixelWgsl3d.FRAMEWORK_BINDINGS));
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("@group(0) @binding(" + FlixelWgsl3d.SHADOW_MAP_BINDING
         + ") var flixelShadowMap: texture_depth_2d;"));
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("@group(0) @binding(" + FlixelWgsl3d.SHADOW_SAMPLER_BINDING
         + ") var flixelShadowSampler: sampler_comparison;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@group(0) @binding(" + FlixelWgsl3d.JOINTS_BINDING
+        + ") var<uniform> flixelJoints: Flixel3dJoints;"));
     String[] names = { "flixelMetallicRoughnessTexture", "flixelNormalTexture", "flixelOcclusionTexture",
         "flixelEmissiveTexture" };
     for (int i = 0; i < names.length; i++) {
@@ -121,6 +126,10 @@ class FlixelWgsl3dTest {
         FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dMaterial").getSize());
     assertEquals(FlixelWgsl3d.LIGHT_SIZE,
         FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dLight").getSize());
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_MAX_JOINTS: u32 = " + FlixelWgsl3d.MAX_JOINTS + "u;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("matrices: array<mat4x4f, " + FlixelWgsl3d.MAX_JOINTS + ">,"));
+    assertEquals(FlixelWgsl3d.MAX_JOINTS * 64, FlixelWgsl3d.JOINTS_SIZE);
+    assertTrue(FlixelWgsl3d.JOINTS_SIZE <= 16384, "every WebGPU device binds 16 KB uniforms");
     FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
     assertEquals(FlixelWgsl3d.LIGHTS_OFFSET, frame.getOffset(frame.find("lights[0].direction")));
     assertEquals(FlixelWgsl3d.LIGHTS_OFFSET + FlixelWgsl3d.LIGHT_SIZE,
@@ -240,6 +249,22 @@ class FlixelWgsl3dTest {
     assertEquals(FlixelWgsl3d.DEFAULT_VERTEX_ENTRY, FlixelWgsl3d.vertexEntryOf("fn fs_main() {}"));
     assertEquals(FlixelWgsl3d.DEFAULT_VERTEX_ENTRY, FlixelWgsl3d.vertexEntryOf("// fn vs_main() {}"));
     assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.vertexEntryOf("@vertex fn vs_main() {}"));
+  }
+
+  @Test
+  void theSkinnedVertexEntryIsTheFilesOwnOrItsVsMainOrThePreamblesOne() {
+    assertEquals(FlixelWgsl3d.DEFAULT_SKINNED_VERTEX_ENTRY, FlixelWgsl3d.skinnedVertexEntryOf("fn fs_main() {}"));
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.skinnedVertexEntryOf("@vertex fn vs_main() {}"));
+    assertEquals(FlixelWgsl3d.SKINNED_VERTEX_ENTRY,
+        FlixelWgsl3d.skinnedVertexEntryOf("@vertex fn vs_main() {} @vertex fn vs_skinned() {}"));
+    for (String entry : new String[] { FlixelWgsl3d.DEFAULT_SKINNED_VERTEX_ENTRY,
+        FlixelWgsl3d.SKINNED_TANGENT_VERTEX_ENTRY }) {
+      assertTrue(FlixelWgsl3d.PREAMBLE.contains("@vertex\nfn " + entry + "("), entry);
+    }
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + FlixelWgsl3d.JOINTS_LOCATION + ") joints: vec4u,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + FlixelWgsl3d.WEIGHTS_LOCATION + ") weights: vec4f,"));
+    assertEquals(4 * 2, FlixelWgsl3d.JOINTS_STRIDE);
+    assertEquals(4 * 4, FlixelWgsl3d.WEIGHTS_STRIDE);
   }
 
   @Test
