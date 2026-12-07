@@ -6,7 +6,8 @@ it is put together and why.
 > [!NOTE]
 > The extension is in its second phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
 > culling and transparency), static glTF loading, arcade physics, raycasts, 3D sprites, fog, low-resolution
-> scenes, toon shading, outlines, the retro preset, physically based materials and point and spot lights exist (see
+> scenes, toon shading, outlines, the retro preset, physically based materials, point and spot lights and real-time
+> shadows exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -76,7 +77,8 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
 - **`FlixelLight`**: a directional, point or spot light (`Type`), with a direction, a position, a color, an
   intensity, a range and a cone (degrees, or radians with the `Rad` methods), on or off. `attachTo(object)` makes its
   position and direction count in a 3D object's space, so it follows the object; see
-  [Lights and physically based shading](#lights-and-physically-based-shading).
+  [Lights and physically based shading](#lights-and-physically-based-shading). Directional and spot lights can cast
+  shadows; see [Shadows](#shadows).
 
 ### Rendering (`org.flixelgdx.g3d`)
 
@@ -123,12 +125,14 @@ add(scene);
    1. makes sure its color target (a framework render target, `RGBA8_UNORM`, sized to the scene's size times the
       render scale, or to its fixed resolution) and its depth target (`DEPTH24_PLUS`) match that size, recreating
       both when it changed;
-   2. writes the frame uniform (camera, ambient color, lights, fog) into the uniform ring;
-   3. opens a pass that clears the color target to the background color and the depth target to 1;
-   4. calls `draw3d(...)` on every child that exists and is visible, which ends up in `drawMesh(...)`: meshes out of
+   2. picks the lights it sends, and when one of them casts shadows, draws the shadow map in its own depth-only pass
+      first (see [Shadows](#shadows));
+   3. writes the frame uniform (camera, ambient color, lights, fog, shadow settings) into the uniform ring;
+   4. opens a pass that clears the color target to the background color and the depth target to 1;
+   5. calls `draw3d(...)` on every child that exists and is visible, which ends up in `drawMesh(...)`: meshes out of
       view are skipped, solid and cut-out meshes are recorded right away, and blended meshes are kept aside;
-   5. records the blended meshes, sorted from the farthest to the nearest;
-   6. ends the pass, even when a child throws.
+   6. records the blended meshes, sorted from the farthest to the nearest;
+   7. ends the pass, even when a child throws.
 3. **Draw.** During the camera passes, `FlixelScene3d.draw(FlixelBatch)` only draws its color target through the 2D
    batch (with its tint, angle and scroll factor), like a sprite draws its texture. Two cameras showing the scene
    draw the same image; the scene is not rendered twice.
@@ -146,12 +150,14 @@ mirroring the 2D contract:
 
 | Group / binding | Name | What | How it is bound |
 |-----------------|------|------|-----------------|
-| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights, fog, the color target's size, retro bits and color levels (784 bytes) | Uniform ring, dynamic offset per scene |
-| 0 / 1 | `flixelObject` | Model and normal matrices, a tint, a texture coordinate transform and an outline size (176 bytes) | Uniform ring, dynamic offset per draw |
+| 0 / 0 | `flixelFrame` | Camera matrices, camera position, ambient color, up to 8 lights, fog, the color target's size, retro bits, color levels and the shadow settings (880 bytes) | Uniform ring, dynamic offset per scene |
+| 0 / 1 | `flixelObject` | Model and normal matrices, a tint, a texture coordinate transform, an outline size and whether shadows fall on it (192 bytes) | Uniform ring, dynamic offset per draw |
 | 0 / 2 | `flixelMaterial` | Base color, alpha cutoff, toon bands, rim light, normal scale, emissive color and strength, metallic, roughness and occlusion strength (80 bytes) | The material's own small buffer, written when a value changes |
 | 0 / 3 | `flixelTexture` | The base color texture, or a white pixel | Material bind group |
 | 0 / 4 | `flixelSampler` | The material's filter (by default its first texture's smooth flag) and wrap modes, for all of its textures | Material bind group, one shared sampler per combination |
 | 0 / 5 to 8 | `flixelMetallicRoughnessTexture`, `flixelNormalTexture`, `flixelOcclusionTexture`, `flixelEmissiveTexture` | The other textures, or a white pixel (a flat normal for the normal map) | Material bind group |
+| 0 / 9 | `flixelShadowMap` | The shadow map (`texture_depth_2d`), or a one-pixel placeholder | Material bind group, the renderer's one shadow texture |
+| 0 / 10 | `flixelShadowSampler` | A comparison sampler (less or equal, linear filtering) | Material bind group, one for the game |
 | 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
 
 Every draw binds group 0 with two dynamic offsets (the scene's frame slice and the object's slice). The ring is one
@@ -164,7 +170,7 @@ fit. Nothing else is created while drawing:
   mirrored meshes), and the alpha mode (which decides the blend state and whether depth is written).
 - **Bind groups** are built once per material and sampler filter (a material drawn both in a scene that forces
   nearest filtering and in one that does not keeps two) and rebuilt only when one of its five texture views, its
-  sampler or the ring buffer changes. All textures live in group 0, because group 1 belongs to custom shaders and the
+  sampler, the ring buffer or the shadow texture changes. All textures live in group 0, because group 1 belongs to custom shaders and the
   shader plugin checks one framework group; five textures stay far below WebGPU's limit of 16 per stage.
 - **Meshes** are uploaded once. Materials upload their base color and uniforms only when they change, so a
   material holds one set of values per frame.
@@ -227,6 +233,72 @@ tangents cost nothing in memory but are faceted per triangle and wrong at mirror
 WebGPU device. `FlixelMesh.computeTangents(...)` (and `generateTangents()`) builds MikkTSpace-style tangents:
 per-triangle `dP/du` and `dP/dv`, weighted by the corner angle, made perpendicular to the normal, without the vertex
 splitting of the full algorithm.
+
+#### Shadows
+
+**Turning them on.** `light.setCastShadows(true)` on a directional or spot light; the scene's own default sun is
+`scene.getLights().first()`. A scene draws the shadows of one light: the first enabled directional light that casts
+shadows (in the order the lights were added), or else the first enabled spot light that does, among the lights it sends
+that frame. Point lights cast no shadows yet: they need six maps (a cube), which is future work. Every `FlixelObject3d`
+casts and receives shadows by default (`setCastShadows(...)`, `setReceiveShadows(...)`).
+
+**The shadow pass.** When a light casts shadows, `renderScene(...)` draws the shadow map first, inside the same
+external pass and before the scene's own pass: it opens a depth-only render pass on the shadow texture and calls
+`draw3d(...)` on every child a second time, while `renderer.isShadowPass()` returns `true`. Models and sprites that do
+not cast shadows return right away; every other `drawMesh(...)` goes to the shadow pass instead of the scene:
+
+- Blended (`BLEND`) meshes cast no shadow, and outlines are not drawn into the map.
+- A mesh whose box is outside the light's map is skipped (when the scene culls), counted apart from the scene's own
+  culling statistics.
+- Solid (`OPAQUE`) meshes use a pipeline with no fragment stage at all and one bind group shared by every caster
+  (the shadow frame uniform and the object's uniform slice). Cut-out (`MASK`) meshes use a small fragment stage that
+  samples the base color texture's alpha (times the base color and the tint) and discards below the cutoff, with one
+  bind group per material. A shader whose `fs_main` is not wrapped cannot cut out pixels in the scene, so it casts a
+  solid shadow.
+- The depth pass uses its own built-in shader, so a custom `vs_main` that moves vertices does not move its shadow.
+- Faces are culled like in the scene: back faces, or none for double-sided materials, with the winding swapped for
+  mirrored meshes. Culling front faces instead would hide acne on lit faces, but planes, sprites and other open meshes
+  would then cast nothing, so the biases below handle acne instead.
+- Pipelines are cached in a small array (solid or cut-out, three culling modes, two windings), the object uniform goes
+  through the same ring as the scene's draws, and nothing is allocated.
+
+**One shadow texture.** The renderer owns a single `DEPTH32_FLOAT` texture that every scene draws into in turn (each
+scene's shadow pass is recorded right before its own pass, so they never overlap). It is as large as the largest map
+asked for: a bigger `setShadowMapSize(...)` (2048 by default) grows it at once, and it shrinks the frame after no scene
+needs it as large anymore (to one pixel when no scene draws shadows). A scene with a smaller map draws into the
+top-left corner of the texture; the frame uniform says how much of it the map fills, and the filter never reads past
+that corner. When no light casts shadows, the shaders read `shadowLight = -1` and skip the map, so there are no shader
+variants.
+
+**Fitting a directional light.** The map is orthographic. It covers the part of the camera's view between its near
+plane and `setShadowDistance(...)` (30 meters by default, never past the camera's far plane): that slice is wrapped in
+the smallest sphere through its corners, and the map is the square around the sphere, seen along the light. A sphere
+has the same size from every direction, so turning the camera never resizes the map, and its center is moved in whole
+map pixels in the light's space ("texel snapping"), so a point of the world always lands on the same spot of its pixel
+and shadow edges do not shimmer while the camera moves. The depth range only covers the sphere, for precision; objects
+between the light and the sphere are flattened onto the near side of the map in the vertex stage instead of being
+clipped ("pancaking"), and the culling frustum reaches 1000 meters further toward the light, so tall casters outside
+the view still shade it. There is one cascade: a single map for the whole distance.
+
+**Fitting a spot light.** The map is a perspective view from the light along its direction, with a field of view two
+degrees wider than its outer cone (at most 160 degrees), from 5 centimeters to its range, or to its shadow distance
+when it has none.
+
+**Sampling.** `flixel3d_shadow(worldPosition, normal)` in the preamble returns how much of the shadow-casting light
+reaches a point, from 0 to 1. It moves the point toward the light by `setShadowBias(meters)` (0.02 by default) plus
+`setShadowSlopeBias(pixels)` (2 by default) map pixels, measured in meters at the point, times the tangent of the
+angle between the surface and the light (capped at 10), then tests the 3 by 3 map pixels around it with
+`textureSampleCompareLevel(...)` and the comparison sampler (whose linear filtering already blends 4 pixels per test)
+and adds the tests with the weights 1/4, 1/2 and 1/4 along each axis (`FlixelShadow.PCF_WEIGHTS`, checked against a CPU
+copy in the tests). Points outside the map are lit. `flixel3d_light(...)`, `flixel3d_toon_light(...)` (before the
+banding, so shade falls in the darkest band) and `flixel3d_pbr_light(...)` multiply only the shadow-casting light's
+direct light by it; the ambient light is untouched, and fog and the retro effects are applied after it. A custom shader
+that lights surfaces itself multiplies `flixelFrame.lights[flixelFrame.shadowLight]`'s direct light by the same
+helper. Unlit materials ignore shadows, like they ignore lights.
+
+**Limits.** One shadow-casting light per scene, one cascade, no point light shadows, hard limits of 16 to 8192 pixels
+per side, no shadows from blended surfaces, and 3D sprites cast the shape the camera sees (a billboard turned toward
+the camera looks thin from a light at its side; `Billboard.NONE` sprites cast exactly what they show).
 
 #### Toon shading, outlines and the retro look
 
@@ -531,7 +603,7 @@ optional module.
    loading, frustum culling, transparency and arcade physics (all done).
 2. **Stylized track**: billboard sprites, low-resolution scenes, fog, toon shading, outlines and a retro preset
    (done).
-3. **Realistic track**: PBR with point and spot lights (done), then image-based lighting, shadows, skinning, and
+3. **Realistic track**: PBR with point and spot lights and shadows (done), then image-based lighting, skinning, and
    instancing.
 
 ## Build system

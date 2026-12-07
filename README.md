@@ -14,7 +14,7 @@
 > [!WARNING]
 > FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
 > models) with simple and physically based materials, see-through and cut-out surfaces, a 3D camera, directional,
-> point and spot lights and a depth buffer,
+> point and spot lights with real-time shadows and a depth buffer,
 > skips what the camera cannot see, has arcade physics with raycasts and mouse picking, animated 3D sprites, fog and
 > a low-resolution mode (see [What exists today](#what-exists-today)). Model animation is still being built.
 
@@ -56,6 +56,10 @@ the web), and its shaders are written in WGSL.
   emissive color and strength, and base color, metallic-roughness, normal, occlusion and emissive textures. Normal
   maps use per-vertex tangents when a mesh has them (`FlixelMesh.generateTangents()`) and screen-space derivatives
   otherwise. The ambient color lights it from every direction; environment maps are not drawn yet.
+- **Shadows**: a directional or spot light casts real-time shadows with `setCastShadows(true)`. The scene draws a
+  shadow map from the light every frame (2048 pixels on each side by default), softens its edges with a small filter,
+  and darkens only that light's direct light, so the ambient light still fills the shade. Every model and 3D sprite
+  casts and receives shadows; `setCastShadows(false)` and `setReceiveShadows(false)` opt an object out.
 - **Culling**: every mesh measures the box around it once, and the scene skips meshes whose box is outside the
   camera's view before anything reaches the GPU (`scene.setFrustumCulling(false)` turns it off;
   `getDrawnCount()` and `getCulledCount()` show what it saved).
@@ -208,6 +212,18 @@ scene.addLight(FlixelLight.point(1f, 2f, 1f).setIntensity(8f).setRange(10f));   
 scene.addLight(FlixelLight.spot(0f, 3f, 2f, 0f, -1f, -0.7f, 15f, 25f).setIntensity(20f)); // A cone from 15 to 25 degrees.
 ```
 
+Shadows from the sun, in two lines:
+
+```java
+FlixelScene3d scene = new FlixelScene3d();
+scene.getLights().first().setCastShadows(true); // The scene's own sun now casts shadows.
+```
+
+If a surface shows fine stripes where it should be lit ("shadow acne"), raise the light's `setShadowBias(meters)` or
+`setShadowSlopeBias(pixels)`; if shadows start a little away from the objects that cast them, lower them. A directional
+light covers the camera's view up to `setShadowDistance(meters)` (30 by default): a smaller distance gives sharper
+shadows. `setShadowMapSize(1024)` saves memory on small devices.
+
 ## Planned features
 
 The work is split into a shared foundation and two tracks built on top of it.
@@ -230,7 +246,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 
 - Physically based rendering (PBR), point and spot lights (done)
 - Image-based lighting (environment maps)
-- Shadows
+- Shadows (done)
 - Skinned (animated) models
 - Instancing
 
