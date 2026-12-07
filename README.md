@@ -12,11 +12,11 @@
 </div>
 
 > [!WARNING]
-> FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and static glTF
-> models) with simple and physically based materials, see-through and cut-out surfaces, a 3D camera, directional,
+> FlixelGDX 3D is a work in progress. A 3D scene can already draw meshes (boxes, planes, spheres and animated glTF
+> models with skeletons and morph targets) with simple and physically based materials, see-through and cut-out surfaces, a 3D camera, directional,
 > point and spot lights with real-time shadows and a depth buffer,
 > skips what the camera cannot see, has arcade physics with raycasts and mouse picking, animated 3D sprites, fog and
-> a low-resolution mode (see [What exists today](#what-exists-today)). Model animation is still being built.
+> a low-resolution mode (see [What exists today](#what-exists-today)). Instancing is still being built.
 
 ---
 
@@ -67,12 +67,15 @@ the web), and its shaders are written in WGSL.
   cutoff (leaves, fences), and `BLEND` mixes with what is behind it (glass, water); blended meshes are drawn after
   the solid ones, from far to near. Custom shaders get every mode for free. Mirrored objects (a negative scale) still
   show their outside.
-- **glTF 2.0 models**: `new FlixelModel().loadModel(file)` loads a static `.glb` or `.gltf` file (meshes,
-  materials, textures and the node tree). Its materials become physically based materials with every texture of the
+- **glTF 2.0 models**: `new FlixelModel().loadModel(file)` loads a `.glb` or `.gltf` file (meshes,
+  materials, textures, the node tree, skins, morph targets and animations). Its materials become physically based materials with every texture of the
   file (or unlit ones with `KHR_materials_unlit`), and meshes with a normal map get the file's tangents or computed
   ones. The file is loaded once through `Flixel.assets` and shared by every model
   that shows it (`FlixelModelData`), and each part of the model is a `FlixelModelNode` you can find by name and move.
-  Skins, animations and morph targets are ignored for now.
+- **Model animation**: `model.animation.play("Run")` plays a clip of the file on that model alone (looping, speed,
+  pause, a finished signal), and `play("Walk", 0.25f)` blends into another clip over a quarter of a second. Skinned
+  meshes bend on the GPU (up to 256 joints per skin, four per vertex) and their shadows follow; morph targets (faces,
+  blinks) are blended per model, eight at a time.
 - **Arcade physics** (`org.flixelgdx.g3d.physics`): every `FlixelObject3d` has an axis-aligned hitbox (a model sizes
   it to its mesh), with `immovable`, `elasticity`, `mass`, allowed sides and touching flags like 2D objects.
   `FlixelPhysics3d.overlap(...)` and `collide(...)` check objects and groups against each other, with a spatial hash
@@ -118,6 +121,11 @@ public class PlayState extends FlixelState {
     // A glTF model exported from Blender or any other 3D tool.
     FlixelModel duck = new FlixelModel().loadModel(Flixel.files.internal("models/duck.glb"));
     scene.add(duck.setPosition(2f, -0.5f, 0f));
+
+    // An animated character: its clip plays every update.
+    FlixelModel fox = new FlixelModel().loadModel(Flixel.files.internal("models/fox.glb"));
+    fox.animation.play("Run");
+    scene.add(fox.setScale(0.02f).setPosition(-2f, -0.5f, 0f));
 
     add(scene); // The 3D world is now part of the 2D state.
   }
@@ -247,7 +255,7 @@ The work is split into a shared foundation and two tracks built on top of it.
 - Physically based rendering (PBR), point and spot lights (done)
 - Image-based lighting (environment maps)
 - Shadows (done)
-- Skinned (animated) models
+- Skinned (animated) models and morph targets (done)
 - Instancing
 
 Full rigid-body physics may follow later as an optional module.

@@ -160,7 +160,8 @@ the coverage check, since it only runs part of the suite. The report is written 
 `FlixelGltfSampleModelsTest` loads real models from a `test-models/` folder at the root of this repository: Box,
 BoxTextured, Duck, CesiumMan, and every `.gltf` and `.glb` file it finds there (the set used so far is Box,
 BoxTextured, Duck, OrientationTest, TextureCoordinateTest, AlphaBlendModeTest, MetalRoughSpheres, DamagedHelmet,
-CesiumMan, Fox, AnimatedMorphCube and Sponza). The models come from the KhronosGroup
+CesiumMan, Fox, AnimatedMorphCube and Sponza). `FlixelSkinGpuTest` also plays CesiumMan, every clip of Fox and
+AnimatedMorphCube on Dawn's null backend. The models come from the KhronosGroup
 [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) repository: copy the folders you want from
 its `Models` folder into `test-models/`, keeping their layout (for example `test-models/Box/glTF-Binary/Box.glb`).
 Each model has its own license in that repository. The folder is ignored by Git and must never be committed; when it

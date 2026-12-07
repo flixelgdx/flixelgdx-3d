@@ -94,6 +94,11 @@ import java.util.Objects;
  * shadow) is bent by them. Frustum culling uses the box around every joint's share of the mesh, moved with its joint,
  * which always holds the bent mesh. The hitbox and precise raycasts still use the pose the mesh was modeled in.
  *
+ * <p>Morph targets (a smile, a blink) are blended on the CPU into this model's own copy of the morphed primitives
+ * whenever a node's weights change ({@link FlixelModelNode#setMorphWeight(int, float)} or an animation), then uploaded
+ * again, so the scene, the shadows, raycasts and the hitbox all see the blended shape. At most
+ * {@value FlixelMorphTargets#MAX_ACTIVE} targets with the largest weights are blended at once.
+ *
  * <h2>Hitbox</h2>
  *
  * <p>Like a sprite that takes the size of its graphic, a model sizes its hitbox (see {@link FlixelObject3d}) to the

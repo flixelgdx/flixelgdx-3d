@@ -5,9 +5,9 @@ it is put together and why.
 
 > [!NOTE]
 > The extension is in its second phase. The 3D math, the 3D object hierarchy, the scene, its renderer (with frustum
-> culling and transparency), static glTF loading, arcade physics, raycasts, 3D sprites, fog, low-resolution
-> scenes, toon shading, outlines, the retro preset, physically based materials, point and spot lights and real-time
-> shadows exist (see
+> culling and transparency), glTF loading, arcade physics, raycasts, 3D sprites, fog, low-resolution
+> scenes, toon shading, outlines, the retro preset, physically based materials, point and spot lights, real-time
+> shadows, model animation, skinning and morph targets exist (see
 > [What exists today](#what-exists-today)). Everything under [The plan](#the-plan) that is not described there is
 > the agreed design, not a description of working code.
 
@@ -84,7 +84,8 @@ that take degrees use the plain name; methods that take radians add a `Rad` suff
 
 - **`FlixelScene3d`**: the entry point, described below.
 - **`FlixelMesh`**: interleaved vertices (position, normal, texture coordinate; 32 bytes each), optional tangents
-  (16 bytes each, in a second buffer) and 32-bit triangle indices, uploaded once to two GPU buffers and kept in memory to upload again after a device loss. `box(...)`,
+  (16 bytes each, in a second buffer), optional joints and weights for skinning (four of each per vertex, 8 and 16
+  bytes, in two more buffers) and 32-bit triangle indices, uploaded once to two GPU buffers and kept in memory to upload again after a device loss. `box(...)`,
   `plane(...)` and `sphere(...)` build the built-in shapes on the CPU: y-up, right-handed, counterclockwise front
   faces, unit normals pointing out, and texture coordinates from the top-left. Every mesh measures the box around
   its vertices once when it is created (`getBounds()`).
@@ -158,14 +159,17 @@ mirroring the 2D contract:
 | 0 / 5 to 8 | `flixelMetallicRoughnessTexture`, `flixelNormalTexture`, `flixelOcclusionTexture`, `flixelEmissiveTexture` | The other textures, or a white pixel (a flat normal for the normal map) | Material bind group |
 | 0 / 9 | `flixelShadowMap` | The shadow map (`texture_depth_2d`), or a one-pixel placeholder | Material bind group, the renderer's one shadow texture |
 | 0 / 10 | `flixelShadowSampler` | A comparison sampler (less or equal, linear filtering) | Material bind group, one for the game |
+| 0 / 11 | `flixelJoints` | The joint matrices of a skinned draw (256 matrices, 16 KB, vertex stage only) | Uniform ring, dynamic offset per skinned node |
 | 1 / 0 | your struct | A custom shader's uniforms | The material's own buffer, written when a value changes |
 
-Every draw binds group 0 with two dynamic offsets (the scene's frame slice and the object's slice). The ring is one
+Every draw binds group 0 with three dynamic offsets (the scene's frame slice, the object's slice, and the joint
+matrices of a skinned draw, or 0 for the others). The ring is one
 uniform buffer that is rewound at the start of every frame and filled front to back with slices aligned to the
 device's `minUniformBufferOffsetAlignment`; it starts at 256 KB and doubles (up to 64 MB) the frame after one did not
 fit. Nothing else is created while drawing:
 
-- **Pipelines** are cached by a number built from the shader, the vertex layout (plain, or with a tangent buffer), the color and depth formats, the
+- **Pipelines** are cached by a number built from the shader, the vertex layout (plain, with a tangent buffer, skinned,
+  or skinned with a tangent buffer), the color and depth formats, the
   culling mode (back, none for double-sided materials, or front for outlines), the front face winding (clockwise for
   mirrored meshes), and the alpha mode (which decides the blend state and whether depth is written).
 - **Bind groups** are built once per material and sampler filter (a material drawn both in a scene that forces
@@ -256,10 +260,12 @@ not cast shadows return right away; every other `drawMesh(...)` goes to the shad
   bind group per material. A shader whose `fs_main` is not wrapped cannot cut out pixels in the scene, so it casts a
   solid shadow.
 - The depth pass uses its own built-in shader, so a custom `vs_main` that moves vertices does not move its shadow.
+  Skinned meshes are bent in the depth pass too, with the same joint matrices as the scene (uploaded once per frame),
+  and morphed meshes draw their blended vertices, so both cast the shadow of their current pose.
 - Faces are culled like in the scene: back faces, or none for double-sided materials, with the winding swapped for
   mirrored meshes. Culling front faces instead would hide acne on lit faces, but planes, sprites and other open meshes
   would then cast nothing, so the biases below handle acne instead.
-- Pipelines are cached in a small array (solid or cut-out, three culling modes, two windings), the object uniform goes
+- Pipelines are cached in a small array (plain or skinned, solid or cut-out, three culling modes, two windings), the object uniform goes
   through the same ring as the scene's draws, and nothing is allocated.
 
 **One shadow texture.** The renderer owns a single `DEPTH32_FLOAT` texture that every scene draws into in turn (each
@@ -420,7 +426,7 @@ back to the scene's size times the render scale. The camera's aspect ratio still
 
 ### glTF models (`org.flixelgdx.g3d`)
 
-`new FlixelModel().loadModel(file)` loads a static glTF 2.0 file, `.glb` or `.gltf`:
+`new FlixelModel().loadModel(file)` loads a glTF 2.0 file, `.glb` or `.gltf`:
 
 ```java
 FlixelModel car = new FlixelModel().loadModel(Flixel.files.internal("models/car.glb")).setPosition(0f, 0f, -4f);
@@ -442,9 +448,10 @@ Loading is split the same way the framework splits images into `FlixelGraphic` a
   Meshes have one set of texture coordinates, so every texture of a material uses the coordinates and transform of its
   first texture (a warning names any texture that asks for others), and the first texture's sampler.
   `KHR_materials_emissive_strength`, `KHR_materials_unlit`, `KHR_mesh_quantization` and `KHR_texture_transform` are
-  supported. Sparse accessors, other
-  required extensions (such as Draco compression) and broken data fail with a `FlixelGltfException` whose message
-  names the file and the problem. Skins, animations, morph targets and cameras are ignored without failing.
+  supported. Skins (`JOINTS_0` and `WEIGHTS_0`, with the weights made to add up to 1), morph targets and animations
+  are read (see [Model animation, skinning and morph targets](#model-animation-skinning-and-morph-targets)). Sparse
+  accessors, other required extensions (such as Draco compression) and broken data fail with a `FlixelGltfException`
+  whose message names the file and the problem. Cameras are ignored without failing.
 - **`FlixelModelData`** is the shared, loaded file: one `FlixelMesh` per primitive, one `FlixelMaterial` per glTF
   material (physically based, or unlit with `KHR_materials_unlit`), the textures and the node tree, all in the file's order so later features (animations refer to nodes by
   index) can find them. A `.glb` and `.gltf` loader is registered with `Flixel.assets`, so a file is loaded once,
@@ -462,6 +469,63 @@ coordinates start at the top-left of the image, like the framework's textures, s
 Images are decoded by the platform: desktop (stb_image) and Android (`BitmapFactory`) decode PNG and JPEG anywhere.
 The web can only decode images asynchronously, so images stored inside a `.glb` or a `data:` URI are not drawn there
 (a warning says so), and image files next to a `.gltf` must be loaded with `Flixel.assets.load(...)` before the model.
+
+### Model animation, skinning and morph targets
+
+```java
+FlixelModel fox = new FlixelModel().loadModel(Flixel.files.internal("models/fox.glb"));
+fox.animation.play("Run");          // Loops; play("Run", false) plays once and holds the last pose.
+fox.animation.play("Walk", 0.25f);  // Blends from the run into the walk over a quarter of a second.
+fox.animation.onAnimationFinished.add(clip -> fox.animation.play("Idle", 0.2f));
+```
+
+- **Clips are shared, playback is not.** Each glTF animation becomes a `FlixelModelClip` in `FlixelModelData` (found
+  by name with `findClip(...)` or by index): its channels (node, path, interpolation) and their key times and values,
+  read once. Every model has its own `FlixelModelAnimationController` (`model.animation`), named like the 2D controller:
+  `play(...)` by name or index, looping, `forceRestart`, `pause()`, `resume()`, `stop()`, `setSpeed(...)` (negative
+  plays backward), `setTime(...)`, `isFinished()`, `getCurrentAnim()` and the `onAnimationFinished` signal.
+- **Sampling.** `FlixelModel.update(...)` moves the clock and samples: a pose array (10 floats per node: translation,
+  rotation, scale) starts from the file's rest pose, the clip writes its channels (`STEP`, `LINEAR` with slerp for
+  rotations, and `CUBICSPLINE` Hermite curves, normalized for rotations; times before the first or after the last key
+  hold that key), and only the parts the playing clips animate are set on the `FlixelModelNode`s, whose dirty flags
+  then rebuild their world matrices when the model is drawn. Parts no playing clip animates keep the game's own
+  transform. Morph target weights are sampled the same way into each node's weights. The pose arrays are made once when
+  the file loads, so playing allocates nothing.
+- **Crossfades.** `play(name, fadeSeconds)` keeps the old clip running on its own clock and mixes every animated part
+  from its value to the new clip's (straight for translations, scales and weights, slerp for rotations) by how far the
+  fade is; a part only one clip animates is mixed with the rest pose. A second fade that starts before the first ended
+  drops the oldest clip.
+- **Skinning on the GPU.** A skinned primitive keeps its joints (`uint16x4`) and weights (`float32x4`) in two vertex
+  buffers of their own, so other meshes keep their layouts; the pipeline key has two more vertex layouts (skinned, and
+  skinned with tangents), with the preamble's `flixel3d_vs_skinned` and `flixel3d_vs_skinned_tangent` entries, and
+  `flixel3d_skin_matrix(joints, weights)` for custom shaders, which may define their own `vs_skinned` (a custom
+  `vs_main` alone draws skinned meshes unbent). Once per frame, the model works out each joint matrix of a skinned
+  node, `inverse(node world) x joint world x inverse bind`, and copies them into the frame's uniform ring; every
+  primitive of that node, its outline and its shadow are bent with them through binding 11 and a dynamic offset.
+- **Why a uniform window and not a storage buffer.** Storage buffers in the vertex stage do not exist on every WebGPU
+  device (compatibility mode allows 0 of them, `maxStorageBuffersInVertexStage`), while a 16 KB uniform binding is
+  guaranteed everywhere (`maxUniformBufferBindingSize` is 16384 in compatibility mode). Reusing the ring also keeps all
+  of the renderer's bindings in the one framework group the shader plugin checks, needs no buffer per model, and costs
+  one extra dynamic offset out of the 8 allowed. The price is a hard limit of **256 joints per skin**
+  (`FlixelWgsl3d.MAX_JOINTS`); a node whose skin has more is drawn unbent, with a warning. Vertices take the first four
+  influences (`JOINTS_0` and `WEIGHTS_0`); further ones are ignored with a warning.
+- **Culling a bent mesh.** When the file loads, every joint gets the box around the vertices it pulls, measured in that
+  joint's bind space. Each frame those boxes are moved by the joint's current matrix (without the inverse bind) and
+  merged into one box. A skinned vertex is a weighted average of where each of its joints would put it, so it always
+  lies inside that box: culling stays conservative (never culls a visible mesh) and costs 8 corners per joint per
+  frame, not a walk over the vertices. The hitbox and precise raycasts still use the pose the mesh was modeled in.
+- **Morph targets on the CPU.** Each model node whose mesh has morph targets keeps its own copy of those primitives'
+  vertices (and tangents), sharing the file's indices, joints and weights. When its weights change, the targets are
+  blended into that copy (`base + sum of weight x delta` for positions, normals and tangent directions, normals made
+  1 long again), which is uploaded again into the same GPU buffers. This works on every device without storage buffers
+  or extra bindings, the shadow pass and the outline see the same vertices for free, skinning applies afterward as glTF
+  asks, and raycasts and the hitbox follow the blended shape. The cost is one copy of the morphed primitives per model
+  (CPU and GPU), and blending time proportional to the vertices times the active targets, so it suits faces and props
+  rather than huge meshes. At most **8 targets** (the largest weights, ignoring the sign) are blended at once
+  (`FlixelMorphTargets.MAX_ACTIVE`); the others count as 0. A skinned and morphed node measures its joint boxes again
+  after each blend.
+- **Limits.** No instancing yet (each model is its own set of draws), no sparse accessors, no
+  `KHR_animation_pointer`, at most four influences per vertex and 256 joints per skin.
 
 ### Arcade physics (`org.flixelgdx.g3d.physics`)
 
@@ -603,8 +667,8 @@ optional module.
    loading, frustum culling, transparency and arcade physics (all done).
 2. **Stylized track**: billboard sprites, low-resolution scenes, fog, toon shading, outlines and a retro preset
    (done).
-3. **Realistic track**: PBR with point and spot lights and shadows (done), then image-based lighting, skinning, and
-   instancing.
+3. **Realistic track**: PBR with point and spot lights, shadows, model animation, skinning and morph targets (done),
+   then image-based lighting and instancing.
 
 ## Build system
 
