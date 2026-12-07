@@ -63,6 +63,10 @@ public interface IFlixelBasic3d extends IFlixelBasic {
    * }
    * }</pre>
    *
+   * <p>When a light of the scene casts shadows ({@link FlixelLight#setCastShadows(boolean)}), the scene calls it twice
+   * per frame: first to draw the shadow map, while {@link FlixelRenderer3d#isShadowPass()} returns {@code true}, then
+   * to draw the scene itself. Draw the same meshes both times; skip the first call to cast no shadow.
+   *
    * <p>Like {@code draw(batch)}, this runs every frame, so it must not create objects.
    *
    * @param renderer The scene's renderer, valid only during this call.

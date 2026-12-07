@@ -71,6 +71,7 @@ import io.github.stringdotjar.jwebgpu.GpuLimits;
 import io.github.stringdotjar.jwebgpu.GpuLoadOp;
 import io.github.stringdotjar.jwebgpu.GpuMipmapFilterMode;
 import io.github.stringdotjar.jwebgpu.GpuOptionalBool;
+import io.github.stringdotjar.jwebgpu.GpuPipelineLayout;
 import io.github.stringdotjar.jwebgpu.GpuPipelineLayoutDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuPopErrorScopeStatus;
 import io.github.stringdotjar.jwebgpu.GpuPrimitiveTopology;
@@ -84,6 +85,7 @@ import io.github.stringdotjar.jwebgpu.GpuRenderPipelineDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuSampler;
 import io.github.stringdotjar.jwebgpu.GpuSamplerBindingType;
 import io.github.stringdotjar.jwebgpu.GpuSamplerDescriptor;
+import io.github.stringdotjar.jwebgpu.GpuShaderModule;
 import io.github.stringdotjar.jwebgpu.GpuShaderModuleDescriptor;
 import io.github.stringdotjar.jwebgpu.GpuShaderSourceWGSL;
 import io.github.stringdotjar.jwebgpu.GpuShaderStage;
@@ -138,6 +140,12 @@ public final class FlixelRenderer3d {
   /** The format of a scene's depth target. */
   static final GpuTextureFormat DEPTH_FORMAT = GpuTextureFormat.DEPTH24_PLUS;
 
+  /**
+   * The format of the shadow map. 32-bit floating point depth keeps the comparison precise over the whole range a
+   * directional light's map covers.
+   */
+  static final GpuTextureFormat SHADOW_FORMAT = GpuTextureFormat.DEPTH32_FLOAT;
+
   /** The per-draw extras: a tint (red, green, blue, alpha), then the two rows of the texture coordinate transform. */
   static final int EXTRA_FLOATS = 10;
 
@@ -168,6 +176,7 @@ public final class FlixelRenderer3d {
   private static final int FOG_START = FlixelWgsl3d.FOG_OFFSET / 4;
   private static final int RESOLUTION_START = FlixelWgsl3d.RESOLUTION_OFFSET / 4;
   private static final int OUTLINE_START = FlixelWgsl3d.OUTLINE_OFFSET / 4;
+  private static final int SHADOW_FRAME_INTS = FlixelShadow.FRAME_SIZE / 4;
   private static final int CULL_MODES = 3;
   private static final int LAYOUTS = 2;
   private static final int LIGHT_DIRECTIONAL = 0;
@@ -180,10 +189,14 @@ public final class FlixelRenderer3d {
 
   private long ringBytes = INITIAL_RING_BYTES;
   private long frameOffset;
+  private long shadowFrameOffset;
 
   // Only set by tests: every draw that reaches the recording step, in the order it is recorded.
   @Nullable
   FlixelArray<FlixelMaterial> drawLog;
+  // Only set by tests: every draw that reaches the recording step of a shadow pass.
+  @Nullable
+  FlixelArray<FlixelMaterial> shadowLog;
 
   private final FlixelLongMap<GpuRenderPipeline> pipelines = new FlixelLongMap<>();
   private final FlixelArray<FlixelShader3d> builtShaders = new FlixelArray<>(FlixelShader3d[]::new);
@@ -218,6 +231,15 @@ public final class FlixelRenderer3d {
   private final GpuVertexBufferLayout tangentLayout = new GpuVertexBufferLayout(1);
   private final GpuRenderPassDescriptor passDescriptor = new GpuRenderPassDescriptor(1);
   private final GpuRenderPassDepthStencilAttachment depthAttachment = new GpuRenderPassDepthStencilAttachment();
+  private final FlixelShadow shadow = new FlixelShadow();
+  private final int[] shadowData = new int[SHADOW_FRAME_INTS];
+  // The depth pass pipelines, by cut-out or solid, culling mode and winding (see getShadowPipeline(...)).
+  private final GpuRenderPipeline[] shadowPipelines = new GpuRenderPipeline[2 * CULL_MODES * 2];
+  private final GpuRenderPipelineDescriptor shadowPipelineDescriptor = new GpuRenderPipelineDescriptor();
+  private final GpuFragmentState shadowFragment = new GpuFragmentState(0, 0);
+  private final GpuDepthStencilState shadowDepthState = new GpuDepthStencilState();
+  private final GpuRenderPassDescriptor shadowPassDescriptor = new GpuRenderPassDescriptor(0);
+  private final GpuRenderPassDepthStencilAttachment shadowAttachment = new GpuRenderPassDepthStencilAttachment();
 
   @Nullable
   private GpuDevice device;
@@ -244,6 +266,28 @@ public final class FlixelRenderer3d {
   @Nullable
   private FlixelScene3d scene;
   @Nullable
+  private GpuShaderModule shadowModule;
+  // The depth pass layouts: solid meshes only read the frame and object uniforms, cut-out meshes also read the
+  // material uniform, the base color texture and the sampler.
+  @Nullable
+  private GpuBindGroupLayout shadowSolidLayout;
+  @Nullable
+  private GpuBindGroupLayout shadowMaskLayout;
+  @Nullable
+  private GpuPipelineLayout shadowSolidPipelineLayout;
+  @Nullable
+  private GpuPipelineLayout shadowMaskPipelineLayout;
+  // The one bind group every solid caster shares, and the ring it was built with.
+  @Nullable
+  private GpuBindGroup shadowSolidGroup;
+  @Nullable
+  private GpuBuffer shadowSolidRing;
+  // The shadow map every scene draws into in turn. It is as large as the largest map a scene asked for.
+  @Nullable
+  private GpuTexture shadowTexture;
+  @Nullable
+  private GpuTextureView shadowView;
+  @Nullable
   private FlixelFrustum frustum;
   // The blended draws of the scene being drawn, kept until every solid draw is recorded. The arrays only grow.
   private FlixelMesh[] blendMeshes = new FlixelMesh[INITIAL_BLENDED];
@@ -263,10 +307,17 @@ public final class FlixelRenderer3d {
   private int culledCount;
   private int outlineCount;
   private int frameDraws;
+  private int shadowTextureSize;
+  // The largest shadow map a scene asked for this frame; the next frame shrinks the texture to it.
+  private int shadowRequest;
+  private int shadowDrawCount;
+  private int shadowCulledCount;
+  private int shadowFrameDraws;
 
   private boolean recording;
   private boolean ringFull;
   private boolean ringWarned;
+  private boolean shadowPass;
 
   /** Creates the renderer. The game has one, owned by the 3D scene manager. */
   FlixelRenderer3d() {
@@ -299,6 +350,21 @@ public final class FlixelRenderer3d {
     depthAttachment.depthClearValue = 1f;
     passDescriptor.colorAttachmentCount = 1;
     passDescriptor.depthStencilAttachment = depthAttachment;
+    shadowDepthState.format = SHADOW_FORMAT;
+    shadowDepthState.depthWriteEnabled = GpuOptionalBool.TRUE;
+    shadowDepthState.depthCompare = GpuCompareFunction.LESS;
+    shadowPipelineDescriptor.vertex.bufferCount = 1;
+    shadowPipelineDescriptor.vertex.buffers = new GpuVertexBufferLayout[] { vertexLayout };
+    shadowPipelineDescriptor.vertex.entryPoint = FlixelShadow.VERTEX_ENTRY;
+    shadowPipelineDescriptor.primitive.topology = GpuPrimitiveTopology.TRIANGLE_LIST;
+    shadowPipelineDescriptor.depthStencil = shadowDepthState;
+    shadowFragment.entryPoint = FlixelShadow.FRAGMENT_ENTRY;
+    shadowFragment.targetCount = 0;
+    shadowAttachment.depthLoadOp = GpuLoadOp.CLEAR;
+    shadowAttachment.depthStoreOp = GpuStoreOp.STORE;
+    shadowAttachment.depthClearValue = 1f;
+    shadowPassDescriptor.colorAttachmentCount = 0;
+    shadowPassDescriptor.depthStencilAttachment = shadowAttachment;
   }
 
   /**
@@ -386,6 +452,10 @@ public final class FlixelRenderer3d {
    */
   void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
       @Nullable FlixelOutline outline) {
+    if (shadowPass) {
+      submitShadow(mesh, material, world, mirrored, extras);
+      return;
+    }
     drawCount++;
     if (scene == null || mesh.isDestroyed() || material.isDestroyed()) {
       return;
@@ -524,6 +594,71 @@ public final class FlixelRenderer3d {
   }
 
   /**
+   * Handles a draw of the shadow pass: a mesh that casts a shadow is drawn into the shadow map, unless its box lies
+   * outside what the light's map covers. Blended meshes cast no shadow.
+   */
+  private void submitShadow(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
+      float[] extras) {
+    shadowDrawCount++;
+    if (scene == null || mesh.isDestroyed() || material.isDestroyed()
+        || material.getAlphaMode() == FlixelMaterial.AlphaMode.BLEND || !material.getShader().isValid()) {
+      return;
+    }
+    if (frustum != null) {
+      mesh.getBounds().transform(world, worldBox);
+      if (frustum.testBox(worldBox) == FlixelFrustum.Result.OUTSIDE) {
+        shadowCulledCount++;
+        return;
+      }
+    }
+    if (shadowLog != null) {
+      shadowLog.add(material);
+    }
+    if (recording) {
+      recordShadow(mesh, material, world, mirrored, extras);
+    }
+  }
+
+  /**
+   * Records one draw into the open shadow pass: only the depth of the mesh, or, for a cut-out material, its depth
+   * where the base color's alpha passes the cutoff.
+   */
+  private void recordShadow(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
+      float[] extras) {
+    if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
+      return;
+    }
+    // A shader whose fs_main is not wrapped cannot cut out pixels in the scene either, so it casts a solid shadow.
+    boolean mask = material.getAlphaMode() == FlixelMaterial.AlphaMode.MASK && material.getShader().handlesAlpha();
+    int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
+    GpuRenderPipeline pipeline = getShadowPipeline(mask, cull, mirrored);
+    GpuBindGroup group = pipeline == null ? null : mask ? prepareShadowMaterial(material) : prepareShadowSolidGroup();
+    if (group == null) {
+      return;
+    }
+    writeObject(world, extras, 0, 0f, 0f);
+    long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
+    if (objectOffset < 0L) {
+      overflow();
+      return;
+    }
+    queue.writeBuffer(ring, objectOffset, objectData, 0, OBJECT_INTS);
+    if (pipeline != lastPipeline) {
+      pass.setPipeline(pipeline);
+      lastPipeline = pipeline;
+    }
+    dynamicOffsets[0] = (int) shadowFrameOffset;
+    dynamicOffsets[1] = (int) objectOffset;
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, group, dynamicOffsets, 2);
+    GpuBuffer vertices = mesh.getVertexBuffer();
+    GpuBuffer indices = mesh.getIndexBuffer();
+    pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
+    pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
+    pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
+    shadowFrameDraws++;
+  }
+
+  /**
    * Prepares for a new frame on the given GPU renderer: rebuilds the shared GPU objects after a device change, grows
    * the uniform ring when the last frame did not fit, and rewinds it.
    *
@@ -542,6 +677,13 @@ public final class FlixelRenderer3d {
     }
     ringFull = false;
     frameDraws = 0;
+    shadowFrameDraws = 0;
+    // The shadow map shrinks back once no scene needs it as large, or to one pixel when no scene draws shadows.
+    int wanted = Math.max(1, shadowRequest);
+    if (wanted < shadowTextureSize) {
+      createShadowTexture(wanted);
+    }
+    shadowRequest = 0;
     allocator.reset();
     return true;
   }
@@ -559,7 +701,12 @@ public final class FlixelRenderer3d {
     }
     FlixelCamera3d camera = target.getCamera();
     camera.setAspect(target.getWidth() / target.getHeight());
-    writeFrame(target, camera);
+    int lightCount = pickScene(target, camera);
+    int shadowAt = chooseShadowLight(target.getLights(), lightCount);
+    if (shadowAt >= 0 && !renderShadows(target, camera, target.getLights().get(lightOrder[shadowAt]), encoder)) {
+      shadowAt = -1;
+    }
+    writeFrame(target, camera, lightCount);
     long offset = allocator.allocate(FlixelWgsl3d.FRAME_SIZE, uniformAlignment);
     if (offset < 0L) {
       overflow();
@@ -605,6 +752,11 @@ public final class FlixelRenderer3d {
     if (target.getHeight() > 0f) {
       camera.setAspect(target.getWidth() / target.getHeight());
     }
+    int lightCount = pickScene(target, camera);
+    int shadowAt = chooseShadowLight(target.getLights(), lightCount);
+    if (shadowAt >= 0) {
+      renderShadows(target, camera, target.getLights().get(lightOrder[shadowAt]), null);
+    }
     startScene(target, camera);
     try {
       target.drawChildren(this);
@@ -612,6 +764,90 @@ public final class FlixelRenderer3d {
     } finally {
       endScene(target);
     }
+  }
+
+  // Picks the lights a scene sends this frame, seen from its camera.
+  private int pickScene(FlixelScene3d target, FlixelCamera3d camera) {
+    float[] eye = camera.getWorldMatrix().val;
+    return pickLights(target.getLights(), eye[FlixelMatrix.M03], eye[FlixelMatrix.M13], eye[FlixelMatrix.M23]);
+  }
+
+  /**
+   * Returns which of the lights picked by the last {@link #pickLights(FlixelArray, float, float, float)} draws its
+   * shadows: the first one (in the order they were picked, which keeps the order directional lights were added in)
+   * that is a directional light and casts shadows.
+   *
+   * @param lights The scene's lights.
+   * @param count How many lights were picked.
+   * @return The place of that light among the picked ones, or -1 when none casts shadows.
+   */
+  int chooseShadowLight(FlixelArray<FlixelLight> lights, int count) {
+    for (int i = 0; i < count; i++) {
+      FlixelLight light = lights.get(lightOrder[i]);
+      if (light.isCastShadows() && light.getType() == FlixelLight.Type.DIRECTIONAL) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Draws the shadow map of a scene: aims the light's shadow camera, then lets every child draw again into a depth-only
+   * pass, where {@link #submit(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean, float[], FlixelOutline)} keeps the
+   * meshes that cast shadows. Without an encoder the children are only walked, so the counts and the shadow log of
+   * tests still change.
+   *
+   * @return {@code true} when the scene's shaders may read the map.
+   */
+  private boolean renderShadows(FlixelScene3d target, FlixelCamera3d camera, FlixelLight light,
+      @Nullable GpuCommandEncoder encoder) {
+    int size = light.getShadowMapSize();
+    shadow.fitDirectional(light, camera, size);
+    boolean record = encoder != null;
+    if (record) {
+      if (!prepareShadowObjects()) {
+        return false;
+      }
+      shadowRequest = Math.max(shadowRequest, size);
+      if (shadowTextureSize < size) {
+        createShadowTexture(size);
+      }
+      putMatrix(shadowData, 0, shadow.viewProjection);
+      shadowData[16] = shadow.perspective ? 0 : 1;
+      long offset = allocator.allocate(FlixelShadow.FRAME_SIZE, uniformAlignment);
+      if (offset < 0L) {
+        overflow();
+        return false;
+      }
+      shadowFrameOffset = offset;
+      queue.writeBuffer(ring, offset, shadowData, 0, SHADOW_FRAME_INTS);
+      shadowAttachment.view = shadowView;
+      pass = pass == null ? encoder.beginRenderPass(shadowPassDescriptor)
+          : encoder.beginRenderPass(shadowPassDescriptor, pass);
+      // The texture may be larger than this scene's map, when another scene asked for more; this one uses its
+      // top-left corner.
+      pass.setViewport(0f, 0f, size, size, 0f, 1f);
+      lastPipeline = null;
+    }
+    scene = target;
+    frustum = target.isFrustumCulling() ? shadow.frustum : null;
+    shadowDrawCount = 0;
+    shadowCulledCount = 0;
+    shadowPass = true;
+    recording = record;
+    try {
+      target.drawChildren(this);
+    } finally {
+      recording = false;
+      shadowPass = false;
+      scene = null;
+      frustum = null;
+      if (record) {
+        pass.end();
+        shadowAttachment.view = null;
+      }
+    }
+    return true;
   }
 
   private void startScene(FlixelScene3d target, FlixelCamera3d camera) {
@@ -787,6 +1023,8 @@ public final class FlixelRenderer3d {
     // (0.5, 0.5, 1) is the normal that points straight out of the surface.
     pixel.fill(0x8080FFFF);
     flatNormal = gpu.createTexture(pixel);
+    // A one-pixel map stands in until a scene draws shadows, so every bind group always has a shadow map.
+    createShadowTexture(1);
     ringBytes = INITIAL_RING_BYTES;
     createRing();
   }
@@ -826,8 +1064,221 @@ public final class FlixelRenderer3d {
       flatNormal.destroy();
       flatNormal = null;
     }
+    releaseShadowObjects();
     lastPipeline = null;
     lastGroup = null;
+  }
+
+  private void releaseShadowObjects() {
+    for (int i = 0; i < shadowPipelines.length; i++) {
+      if (shadowPipelines[i] != null) {
+        shadowPipelines[i].release();
+        shadowPipelines[i] = null;
+      }
+    }
+    if (shadowSolidGroup != null) {
+      shadowSolidGroup.release();
+      shadowSolidGroup = null;
+    }
+    shadowSolidRing = null;
+    if (shadowSolidPipelineLayout != null) {
+      shadowSolidPipelineLayout.release();
+      shadowSolidPipelineLayout = null;
+    }
+    if (shadowMaskPipelineLayout != null) {
+      shadowMaskPipelineLayout.release();
+      shadowMaskPipelineLayout = null;
+    }
+    if (shadowSolidLayout != null) {
+      shadowSolidLayout.release();
+      shadowSolidLayout = null;
+    }
+    if (shadowMaskLayout != null) {
+      shadowMaskLayout.release();
+      shadowMaskLayout = null;
+    }
+    if (shadowModule != null) {
+      shadowModule.release();
+      shadowModule = null;
+    }
+    releaseShadowTexture();
+  }
+
+  /**
+   * Creates the shadow map texture at a size, replacing the old one. The old one is only released, not destroyed,
+   * because passes recorded earlier in this frame may still read it; the GPU frees it once they are done.
+   */
+  private void createShadowTexture(int size) {
+    releaseShadowTexture();
+    textureDescriptor.reset();
+    textureDescriptor.label = "flixel3d shadow map";
+    textureDescriptor.usage = GpuTextureUsage.RENDER_ATTACHMENT | GpuTextureUsage.TEXTURE_BINDING;
+    textureDescriptor.dimension = GpuTextureDimension.D2;
+    textureDescriptor.size.width = size;
+    textureDescriptor.size.height = size;
+    textureDescriptor.size.depthOrArrayLayers = 1;
+    textureDescriptor.format = SHADOW_FORMAT;
+    textureDescriptor.mipLevelCount = 1;
+    shadowTexture = device.createTexture(textureDescriptor);
+    shadowView = shadowTexture.createView(null);
+    shadowTextureSize = size;
+  }
+
+  private void releaseShadowTexture() {
+    if (shadowView != null) {
+      shadowView.release();
+      shadowView = null;
+    }
+    if (shadowTexture != null) {
+      shadowTexture.release();
+      shadowTexture = null;
+    }
+    shadowTextureSize = 0;
+  }
+
+  /** Builds the depth pass shader and its layouts on the current device, once. */
+  private boolean prepareShadowObjects() {
+    if (shadowModule != null) {
+      return true;
+    }
+    wgsl.code = FlixelShadow.DEPTH_SOURCE;
+    moduleDescriptor.reset();
+    moduleDescriptor.label = "flixel3d shadow";
+    moduleDescriptor.nextInChain = wgsl;
+    shadowModule = device.createShaderModule(moduleDescriptor);
+    layoutDescriptor.reset();
+    layoutDescriptor.label = "flixel3d shadow solid";
+    layoutDescriptor.entryCount = 2;
+    GpuBindGroupLayoutEntry[] e = layoutDescriptor.entries;
+    setUniformEntry(e[0], 0, FlixelShadow.FRAME_SIZE, true);
+    setUniformEntry(e[1], 1, FlixelWgsl3d.OBJECT_SIZE, true);
+    shadowSolidLayout = device.createBindGroupLayout(layoutDescriptor);
+    layoutDescriptor.reset();
+    layoutDescriptor.label = "flixel3d shadow mask";
+    layoutDescriptor.entryCount = 5;
+    setUniformEntry(e[0], 0, FlixelShadow.FRAME_SIZE, true);
+    setUniformEntry(e[1], 1, FlixelWgsl3d.OBJECT_SIZE, true);
+    setUniformEntry(e[2], 2, FlixelWgsl3d.MATERIAL_SIZE, false);
+    setTextureEntry(e[3], FlixelWgsl3d.TEXTURE_BINDING);
+    e[4].reset();
+    e[4].binding = FlixelWgsl3d.SAMPLER_BINDING;
+    e[4].visibility = GpuShaderStage.FRAGMENT;
+    e[4].sampler.type = GpuSamplerBindingType.FILTERING;
+    shadowMaskLayout = device.createBindGroupLayout(layoutDescriptor);
+    shadowSolidPipelineLayout = createPipelineLayout(shadowSolidLayout, "flixel3d shadow solid");
+    shadowMaskPipelineLayout = createPipelineLayout(shadowMaskLayout, "flixel3d shadow mask");
+    return shadowModule != null;
+  }
+
+  private GpuPipelineLayout createPipelineLayout(GpuBindGroupLayout group, String label) {
+    pipelineLayoutDescriptor.reset();
+    pipelineLayoutDescriptor.label = label;
+    pipelineLayoutDescriptor.bindGroupLayouts[0] = group;
+    pipelineLayoutDescriptor.bindGroupLayoutCount = 1;
+    return device.createPipelineLayout(pipelineLayoutDescriptor);
+  }
+
+  /**
+   * Returns the depth pass pipeline for a solid or cut-out mesh, a culling mode and a winding, building it the first
+   * time. Solid meshes get no fragment stage at all, which is the cheapest way to write depth.
+   */
+  @Nullable
+  private GpuRenderPipeline getShadowPipeline(boolean mask, int cull, boolean mirrored) {
+    int index = ((mask ? CULL_MODES : 0) + cull) * 2 + (mirrored ? 1 : 0);
+    GpuRenderPipeline found = shadowPipelines[index];
+    if (found != null) {
+      return found;
+    }
+    shadowPipelineDescriptor.label = mask ? "flixel3d shadow mask" : "flixel3d shadow solid";
+    shadowPipelineDescriptor.layout = mask ? shadowMaskPipelineLayout : shadowSolidPipelineLayout;
+    shadowPipelineDescriptor.vertex.module = shadowModule;
+    shadowPipelineDescriptor.primitive.cullMode = cullMode(cull);
+    shadowPipelineDescriptor.primitive.frontFace = mirrored ? GpuFrontFace.CW : GpuFrontFace.CCW;
+    shadowFragment.module = shadowModule;
+    shadowPipelineDescriptor.fragment = mask ? shadowFragment : null;
+    found = device.createRenderPipeline(shadowPipelineDescriptor);
+    shadowPipelines[index] = found;
+    return found;
+  }
+
+  /**
+   * Returns whether the depth pass pipeline for a solid or cut-out mesh, a culling mode and a winding was built.
+   *
+   * @return {@code true} when it is in the cache.
+   */
+  boolean hasShadowPipeline(boolean mask, int cull, boolean mirrored) {
+    return shadowPipelines[((mask ? CULL_MODES : 0) + cull) * 2 + (mirrored ? 1 : 0)] != null;
+  }
+
+  // Returns the bind group every solid caster shares, rebuilding it after the ring grew.
+  @Nullable
+  private GpuBindGroup prepareShadowSolidGroup() {
+    if (shadowSolidGroup != null && shadowSolidRing == ring) {
+      return shadowSolidGroup;
+    }
+    if (shadowSolidGroup != null) {
+      shadowSolidGroup.release();
+    }
+    groupDescriptor.reset();
+    groupDescriptor.label = "flixel3d shadow solid";
+    groupDescriptor.layout = shadowSolidLayout;
+    groupDescriptor.entryCount = 2;
+    setRingEntries(groupDescriptor.entries, FlixelShadow.FRAME_SIZE);
+    shadowSolidGroup = device.createBindGroup(groupDescriptor);
+    shadowSolidRing = ring;
+    return shadowSolidGroup;
+  }
+
+  // Returns the depth pass bind group of a cut-out material, rebuilding it when its texture, sampler or the ring changed.
+  @Nullable
+  private GpuBindGroup prepareShadowMaterial(FlixelMaterial material) {
+    if (!prepareMaterialBuffer(material)) {
+      return null;
+    }
+    uploadColor(material);
+    FlixelGpuTexture base = gpuTextureOf(material, 0);
+    GpuTextureView view = (base != null ? base : (FlixelGpuTexture) white).getView();
+    GpuSampler sampler = getSampler(isLinear(material), material.getWrapU(), material.getWrapV());
+    GpuBindGroup group = material.shadowGroup;
+    if (group != null && material.shadowBoundView == view && material.shadowBoundSampler == sampler
+        && material.shadowBoundRing == ring) {
+      return group;
+    }
+    if (group != null) {
+      group.release();
+    }
+    groupDescriptor.reset();
+    groupDescriptor.label = "flixel3d shadow material";
+    groupDescriptor.layout = shadowMaskLayout;
+    groupDescriptor.entryCount = 5;
+    GpuBindGroupEntry[] entries = groupDescriptor.entries;
+    setRingEntries(entries, FlixelShadow.FRAME_SIZE);
+    entries[2].binding = 2;
+    entries[2].buffer = material.materialBuffer;
+    entries[2].offset = 0L;
+    entries[2].size = FlixelWgsl3d.MATERIAL_SIZE;
+    entries[3].binding = FlixelWgsl3d.TEXTURE_BINDING;
+    entries[3].textureView = view;
+    entries[4].binding = FlixelWgsl3d.SAMPLER_BINDING;
+    entries[4].sampler = sampler;
+    group = device.createBindGroup(groupDescriptor);
+    material.shadowGroup = group;
+    material.shadowBoundView = view;
+    material.shadowBoundSampler = sampler;
+    material.shadowBoundRing = ring;
+    return group;
+  }
+
+  // Fills the first two entries of a bind group with the ring: the frame uniform (of the given size) and the object.
+  private void setRingEntries(GpuBindGroupEntry[] entries, int frameSize) {
+    entries[0].binding = 0;
+    entries[0].buffer = ring;
+    entries[0].offset = 0L;
+    entries[0].size = frameSize;
+    entries[1].binding = 1;
+    entries[1].buffer = ring;
+    entries[1].offset = 0L;
+    entries[1].size = FlixelWgsl3d.OBJECT_SIZE;
   }
 
   private void growRing() {
@@ -1050,13 +1501,7 @@ public final class FlixelRenderer3d {
    */
   @Nullable
   private GpuBindGroup prepareMaterial(FlixelMaterial material, FlixelShader3d shader) {
-    if (material.generation != generation) {
-      material.releaseGpu();
-      material.generation = generation;
-    }
-    if (material.materialBuffer == null) {
-      material.materialBuffer = createUniformBuffer(FlixelWgsl3d.MATERIAL_SIZE, "flixel3d material");
-    }
+    prepareMaterialBuffer(material);
     FlixelUniformBuffer uniforms = material.getUniforms();
     if (uniforms != null && shader.shaderGroupLayout != null && material.uniformBuffer == null) {
       material.uniformBuffer = createUniformBuffer(uniforms.getSize(), "flixel3d material uniforms");
@@ -1078,17 +1523,7 @@ public final class FlixelRenderer3d {
       return null;
     }
     uploadColor(material);
-
-    // The sampler follows the first texture the material has (usually the base color), like a sprite follows its
-    // texture's smooth flag.
-    FlixelGpuTexture primary = null;
-    for (int i = 0; i < FlixelMaterial.SLOT_COUNT && primary == null; i++) {
-      primary = gpuTextureOf(material, i);
-    }
-    FlixelMaterial.TextureFilter filter = material.getFilter();
-    boolean linear = (filter == FlixelMaterial.TextureFilter.LINEAR
-        || filter == FlixelMaterial.TextureFilter.DEFAULT && primary != null && primary.isSmooth())
-        && (scene == null || !scene.isNearestFiltering());
+    boolean linear = isLinear(material);
     GpuSampler sampler = getSampler(linear, material.getWrapU(), material.getWrapV());
     int slot = linear ? 1 : 0;
     GpuBindGroup group = material.frameworkGroups[slot];
@@ -1141,6 +1576,38 @@ public final class FlixelRenderer3d {
       material.boundRings[slot] = ring;
     }
     return group;
+  }
+
+  /**
+   * Makes sure a material's objects belong to the current device and that its material uniform buffer exists.
+   *
+   * @return {@code false} when the buffer could not be created.
+   */
+  private boolean prepareMaterialBuffer(FlixelMaterial material) {
+    if (material.generation != generation) {
+      material.releaseGpu();
+      material.generation = generation;
+    }
+    if (material.materialBuffer == null) {
+      material.materialBuffer = createUniformBuffer(FlixelWgsl3d.MATERIAL_SIZE, "flixel3d material");
+    }
+    return material.materialBuffer != null;
+  }
+
+  /**
+   * Returns whether a material's textures are sampled with linear filtering in the scene being drawn. The default
+   * filter follows the first texture the material has (usually the base color), like a sprite follows its texture's
+   * smooth flag, and a scene that forces nearest filtering wins over everything.
+   */
+  private boolean isLinear(FlixelMaterial material) {
+    FlixelGpuTexture primary = null;
+    for (int i = 0; i < FlixelMaterial.SLOT_COUNT && primary == null; i++) {
+      primary = gpuTextureOf(material, i);
+    }
+    FlixelMaterial.TextureFilter filter = material.getFilter();
+    return (filter == FlixelMaterial.TextureFilter.LINEAR
+        || filter == FlixelMaterial.TextureFilter.DEFAULT && primary != null && primary.isSmooth())
+        && (scene == null || !scene.isNearestFiltering());
   }
 
   // Returns the GPU texture in a material's slot, or null when the slot is empty or its texture was destroyed.
@@ -1205,7 +1672,7 @@ public final class FlixelRenderer3d {
     return device.createBuffer(bufferDescriptor);
   }
 
-  private void writeFrame(FlixelScene3d target, FlixelCamera3d camera) {
+  private void writeFrame(FlixelScene3d target, FlixelCamera3d camera, int count) {
     putMatrix(frameData, 0, camera.getCombined());
     putMatrix(frameData, 16, camera.getView());
     putMatrix(frameData, 32, camera.getProjection());
@@ -1218,7 +1685,6 @@ public final class FlixelRenderer3d {
     frameData[53] = Float.floatToRawIntBits(ambient.getGreen());
     frameData[54] = Float.floatToRawIntBits(ambient.getBlue());
     frameData[55] = Float.floatToRawIntBits(ambient.getAlpha());
-    int count = pickLights(target.getLights(), w[FlixelMatrix.M03], w[FlixelMatrix.M13], w[FlixelMatrix.M23]);
     FlixelArray<FlixelLight> lights = target.getLights();
     for (int i = 0; i < count; i++) {
       FlixelLight light = lights.get(lightOrder[i]);
@@ -1393,6 +1859,19 @@ public final class FlixelRenderer3d {
   }
 
   /**
+   * Returns whether the renderer is drawing a shadow map right now, rather than the scene itself.
+   *
+   * <p>When a light of the scene casts shadows, every child of the scene is asked to draw twice per frame: first into
+   * the shadow map, then into the scene. A custom 3D object whose {@link IFlixelBasic3d#draw3d(FlixelRenderer3d)} has
+   * side effects, or that should cast no shadow, can tell the two apart with this method.
+   *
+   * @return {@code true} during the shadow pass.
+   */
+  public boolean isShadowPass() {
+    return shadowPass;
+  }
+
+  /**
    * Returns the scene being drawn right now.
    *
    * @return The scene whose children are drawing, or {@code null} outside of a scene.
@@ -1439,6 +1918,36 @@ public final class FlixelRenderer3d {
 
   int getGeneration() {
     return generation;
+  }
+
+  /** Returns how many meshes were asked to draw in the shadow pass of the last scene that had one. */
+  int getShadowDrawCount() {
+    return shadowDrawCount;
+  }
+
+  /** Returns how many meshes the last shadow pass skipped because they were outside the light's map. */
+  int getShadowCulledCount() {
+    return shadowCulledCount;
+  }
+
+  /** Returns how many meshes reached the shadow maps this frame, over every scene. */
+  int getShadowFrameDraws() {
+    return shadowFrameDraws;
+  }
+
+  /** Returns the number of pixels on each side of the shadow map texture, or 0 before a device exists. */
+  int getShadowTextureSize() {
+    return shadowTextureSize;
+  }
+
+  @Nullable
+  GpuTexture getShadowTexture() {
+    return shadowTexture;
+  }
+
+  @NotNull
+  FlixelShadow getShadow() {
+    return shadow;
   }
 
   long getRingBytes() {

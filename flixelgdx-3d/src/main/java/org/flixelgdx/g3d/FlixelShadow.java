@@ -65,6 +65,80 @@ final class FlixelShadow {
    */
   static final float[] PCF_WEIGHTS = { 0.25f, 0.5f, 0.25f };
 
+  /** The byte size of the uniform the depth pass reads at binding 0: the light's view-projection and a flag. */
+  static final int FRAME_SIZE = 80;
+
+  /** The vertex entry point of {@link #DEPTH_SOURCE}. */
+  static final String VERTEX_ENTRY = "flixel3d_shadow_vs";
+
+  /** The fragment entry point of {@link #DEPTH_SOURCE}, only used by cut-out ({@code MASK}) materials. */
+  static final String FRAGMENT_ENTRY = "flixel3d_shadow_fs";
+
+  /**
+   * The WGSL of the depth pass that draws the shadow map. It reads the same object and material uniforms as the
+   * scene's own shaders (only their first members), so the renderer reuses the object's uniform slice code. Solid
+   * meshes are drawn without a fragment stage at all; cut-out meshes run the fragment stage, which throws away the
+   * pixels whose alpha is below the material's cutoff, exactly like the alpha-mode entry point of the scene pass.
+   */
+  static final String DEPTH_SOURCE = """
+      // The FlixelGDX 3D shadow map pass: only how far every surface is from the light is written.
+
+      struct ShadowFrame {
+        // Maps world space to the light's clip space.
+        viewProjection: mat4x4f,
+        // 1 to flatten what lies between the light and the map onto its near side (orthographic maps only).
+        flatten: u32,
+      }
+
+      struct ShadowObject {
+        model: mat4x4f,
+        normal: mat3x3f,
+        tint: vec4f,
+        uvU: vec4f,
+        uvV: vec4f,
+      }
+
+      struct ShadowMaterial {
+        baseColor: vec4f,
+        alphaCutoff: f32,
+      }
+
+      @group(0) @binding(0) var<uniform> shadowFrame: ShadowFrame;
+      @group(0) @binding(1) var<uniform> shadowObject: ShadowObject;
+      @group(0) @binding(2) var<uniform> shadowMaterial: ShadowMaterial;
+      @group(0) @binding(3) var shadowTexture: texture_2d<f32>;
+      @group(0) @binding(4) var shadowSampler: sampler;
+
+      struct ShadowVertexOutput {
+        @builtin(position) position: vec4f,
+        @location(0) uv: vec2f,
+      }
+
+      @vertex
+      fn flixel3d_shadow_vs(@location(0) position: vec3f, @location(2) uv: vec2f) -> ShadowVertexOutput {
+        var out: ShadowVertexOutput;
+        var clip = shadowFrame.viewProjection * (shadowObject.model * vec4f(position, 1.0));
+        if (shadowFrame.flatten != 0u) {
+          // A caster between the light and the map would be clipped away; flattened onto depth 0 it still covers
+          // everything behind it. w is 1 in an orthographic projection, so this clamps the depth itself.
+          clip.z = max(clip.z, 0.0);
+        }
+        out.position = clip;
+        let p = vec3f(uv, 1.0);
+        out.uv = vec2f(dot(shadowObject.uvU.xyz, p), dot(shadowObject.uvV.xyz, p));
+        return out;
+      }
+
+      @fragment
+      fn flixel3d_shadow_fs(in: ShadowVertexOutput) {
+        let alpha = textureSample(shadowTexture, shadowSampler, in.uv).a * shadowMaterial.baseColor.a
+            * shadowObject.tint.a;
+        if (alpha < shadowMaterial.alphaCutoff) {
+          discard;
+        }
+      }
+      """;
+
   final FlixelMatrix view = new FlixelMatrix();
   final FlixelMatrix projection = new FlixelMatrix();
   final FlixelMatrix viewProjection = new FlixelMatrix();

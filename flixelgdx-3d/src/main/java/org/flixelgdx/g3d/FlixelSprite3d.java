@@ -367,14 +367,17 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
 
   /**
    * Draws the current frame on the shared quad, turned as {@link #getBillboard()} says toward the camera of the
-   * scene being drawn. Nothing is drawn when the sprite is hidden or has no frame.
+   * scene being drawn. Nothing is drawn when the sprite is hidden or has no frame, nor in the shadow pass when it
+   * does not cast shadows ({@link #isCastShadows()}). In the shadow pass the picture still faces the scene's camera,
+   * so its shadow is the shape the camera sees, squeezed when the light comes from the side.
    *
    * @param renderer The scene's renderer, valid only during this call.
    */
   @Override
   public void draw3d(@NotNull FlixelRenderer3d renderer) {
     FlixelScene3d scene = renderer.getScene();
-    if (!visible || scene == null || !getDrawMatrix(scene.getCamera(), drawMatrix)) {
+    if (!visible || scene == null || renderer.isShadowPass() && !isCastShadows()
+        || !getDrawMatrix(scene.getCamera(), drawMatrix)) {
       return;
     }
     FlixelFrame frame = currentFrame;

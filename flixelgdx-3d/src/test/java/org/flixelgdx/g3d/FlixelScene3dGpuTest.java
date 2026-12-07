@@ -978,4 +978,116 @@ class FlixelScene3dGpuTest {
       renderer().dispose();
     }
   }
+
+  @Test
+  void shadowsDrawEveryKindOfMaterialAndAlphaModeWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(4, 4);
+    image.fill(0xFFFFFF80);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelGraphic sheet = new FlixelGraphic(Flixel.assets, "test://shadow-sheet", gpu.createTexture(image));
+    FlixelShader3d tint = new FlixelShader3d(TestShaders.TINT, "tint");
+    FlixelShader3d wave = new FlixelShader3d(TestShaders.WAVE, "wave");
+    FlixelShader3d struct = new FlixelShader3d(TestShaders.STRUCT_OUTPUT, "struct output");
+    FlixelMesh plain = FlixelMesh.box(1f);
+    FlixelMesh tangents = FlixelMesh.sphere(0.5f, 8, 4).generateTangents();
+    FlixelShader3d[] shaders = { FlixelShader3d.unlit(), FlixelShader3d.lit(), FlixelShader3d.toon(),
+        FlixelShader3d.pbr(), tint, wave, struct };
+    int casters = 0;
+    int count = 0;
+    for (FlixelShader3d shader : shaders) {
+      for (FlixelMaterial.AlphaMode mode : FlixelMaterial.AlphaMode.values()) {
+        FlixelMaterial material = new FlixelMaterial(shader).setAlphaMode(mode).setDoubleSided(count % 2 == 0)
+            .setTexture(texture);
+        FlixelModel model = new FlixelModel(count % 3 == 0 ? tangents : plain, material, (count % 5) - 2f, 0f,
+            -count * 0.2f);
+        if (count % 4 == 1) {
+          model.setScale(-1f, 1f, 1f);
+        }
+        if (count % 6 == 5) {
+          model.setReceiveShadows(false);
+        }
+        scene.add(model);
+        if (mode != FlixelMaterial.AlphaMode.BLEND) {
+          casters++;
+        }
+        count++;
+      }
+    }
+    scene.add(new FlixelModel(FlixelMesh.plane(20f, 20f), FlixelMaterial.lit(FlixelColor.WHITE), 0f, -1f, 0f));
+    casters++;
+    count++;
+    scene.add(new FlixelSprite3d(0f, 0f, 1f).loadGraphic(sheet.retain(), 2, 2).setLit(true));
+    casters++;
+    count++;
+    scene.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+    assertFrameIsValid();
+    assertEquals(count, renderer().getFrameDraws());
+    assertEquals(casters, renderer().getShadowFrameDraws());
+    assertTrue(renderer().hasShadowPipeline(false, FlixelRenderer3d.CULL_BACK, false));
+    assertTrue(renderer().hasShadowPipeline(false, FlixelRenderer3d.CULL_BACK, true));
+    assertTrue(renderer().hasShadowPipeline(true, FlixelRenderer3d.CULL_NONE, false), "the sprite cuts out");
+    for (FlixelShader3d shader : shaders) {
+      assertTrue(shader.isValid(), shader.getLabel());
+    }
+
+    scene.setRetro(true).setLinearFog(2f, 10f);
+    assertFrameIsValid();
+    assertEquals(casters, renderer().getShadowFrameDraws());
+    scene.getLights().get(0).setCastShadows(false);
+    assertFrameIsValid();
+    assertEquals(0, renderer().getShadowFrameDraws());
+    assertEquals(count, renderer().getFrameDraws());
+    tint.destroy();
+    wave.destroy();
+    struct.destroy();
+    plain.destroy();
+    tangents.destroy();
+    texture.destroy();
+  }
+
+  @Test
+  void theShadowMapIsOnlyRecreatedWhenItsSizeChanges() {
+    scene.add(new FlixelModel(FlixelMesh.box(1f), FlixelMaterial.lit(FlixelColor.WHITE)));
+    FlixelLight sun = scene.getLights().get(0).setCastShadows(true).setShadowMapSize(512);
+    assertFrameIsValid();
+    GpuTexture first = renderer().getShadowTexture();
+    assertEquals(512, renderer().getShadowTextureSize());
+    assertFrameIsValid();
+    assertSame(first, renderer().getShadowTexture(), "the same size keeps the same texture");
+    sun.setShadowMapSize(256);
+    assertFrameIsValid();
+    assertSame(first, renderer().getShadowTexture(), "a smaller map uses a corner of the texture for a frame");
+    assertFrameIsValid();
+    assertEquals(256, renderer().getShadowTextureSize(), "then the texture shrinks");
+    assertNotSame(first, renderer().getShadowTexture());
+    GpuTexture second = renderer().getShadowTexture();
+    sun.setShadowMapSize(1024);
+    assertFrameIsValid();
+    assertEquals(1024, renderer().getShadowTextureSize(), "a larger map grows the texture right away");
+    assertNotSame(second, renderer().getShadowTexture());
+    sun.setCastShadows(false);
+    assertFrameIsValid();
+    assertFrameIsValid();
+    assertEquals(1, renderer().getShadowTextureSize(), "without shadows only a placeholder pixel is kept");
+  }
+
+  @Test
+  void twoScenesWithDifferentShadowMapSizesShareOneTexture() {
+    FlixelScene3d other = new FlixelScene3d(0f, 0f, 80f, 60f);
+    try {
+      other.getCamera().setPosition(0f, 4f, 4f).lookAt(0f, 0f, 0f);
+      FlixelMaterial paint = FlixelMaterial.toon(FlixelColor.ORANGE);
+      scene.add(new FlixelModel(FlixelMesh.box(1f), paint));
+      other.add(new FlixelModel(FlixelMesh.sphere(0.5f), paint));
+      other.add(new FlixelModel(FlixelMesh.plane(8f, 8f), FlixelMaterial.pbr(FlixelColor.GRAY), 0f, -0.5f, 0f));
+      scene.getLights().get(0).setCastShadows(true).setShadowMapSize(128);
+      other.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+      assertFrameIsValid();
+      assertFrameIsValid();
+      assertEquals(256, renderer().getShadowTextureSize());
+      assertEquals(3, renderer().getShadowFrameDraws());
+    } finally {
+      other.destroy();
+    }
+  }
 }

@@ -169,6 +169,16 @@ public class FlixelMaterial {
   final GpuTextureView[] boundViews = new GpuTextureView[2 * SLOT_COUNT];
   final GpuSampler[] boundSamplers = new GpuSampler[2];
   final GpuBuffer[] boundRings = new GpuBuffer[2];
+  // The bind group of the shadow pass for cut-out materials, with the base color view, sampler and ring it was built
+  // with.
+  @Nullable
+  GpuBindGroup shadowGroup;
+  @Nullable
+  GpuTextureView shadowBoundView;
+  @Nullable
+  GpuSampler shadowBoundSampler;
+  @Nullable
+  GpuBuffer shadowBoundRing;
   int generation;
   final float[] uploadedValues = new float[FlixelWgsl3d.MATERIAL_SIZE / 4];
 
@@ -691,6 +701,13 @@ public class FlixelMaterial {
       shaderGroup.release();
       shaderGroup = null;
     }
+    if (shadowGroup != null) {
+      shadowGroup.release();
+      shadowGroup = null;
+    }
+    shadowBoundView = null;
+    shadowBoundSampler = null;
+    shadowBoundRing = null;
     if (materialBuffer != null) {
       materialBuffer.release();
       materialBuffer = null;

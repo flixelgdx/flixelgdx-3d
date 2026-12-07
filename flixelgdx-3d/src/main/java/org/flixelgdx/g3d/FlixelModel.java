@@ -191,13 +191,14 @@ public class FlixelModel extends FlixelObject3d {
 
   /**
    * Draws this model, when it is visible: the single mesh with its material, or every mesh of the loaded file with
-   * the world matrix of the node that shows it.
+   * the world matrix of the node that shows it. In the shadow pass it draws nothing when it does not cast shadows
+   * ({@link #isCastShadows()}).
    *
    * @param renderer The scene's renderer, valid only during this call.
    */
   @Override
   public void draw3d(@NotNull FlixelRenderer3d renderer) {
-    if (!visible) {
+    if (!visible || renderer.isShadowPass() && !isCastShadows()) {
       return;
     }
     FlixelModelData shown = data;
