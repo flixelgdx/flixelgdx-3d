@@ -23,6 +23,7 @@
  */
 package org.flixelgdx.g3d.physics;
 
+import org.flixelgdx.g3d.FlixelInstancedModel;
 import org.flixelgdx.g3d.FlixelMesh;
 import org.flixelgdx.g3d.FlixelModel;
 import org.flixelgdx.g3d.FlixelModelNode;
@@ -73,6 +74,7 @@ public class FlixelRaycastHit {
   private FlixelMesh mesh;
   private float distance;
   private int triangle = -1;
+  private int instance = -1;
 
   /** Creates an empty hit. */
   public FlixelRaycastHit() {}
@@ -88,6 +90,7 @@ public class FlixelRaycastHit {
     mesh = null;
     distance = 0f;
     triangle = -1;
+    instance = -1;
     point.setZero();
     normal.setZero();
     return this;
@@ -116,6 +119,7 @@ public class FlixelRaycastHit {
     node = null;
     mesh = null;
     triangle = -1;
+    instance = -1;
     return this;
   }
 
@@ -217,5 +221,26 @@ public class FlixelRaycastHit {
    */
   public int getTriangle() {
     return triangle;
+  }
+
+  /**
+   * Records which instance of an {@link FlixelInstancedModel} was hit, as
+   * {@link FlixelInstancedModel#raycastInstances(FlixelRay, float, FlixelRaycastHit)} does.
+   *
+   * @param instance The index of the instance.
+   * @return This hit, for chaining.
+   */
+  public @NotNull FlixelRaycastHit setInstance(int instance) {
+    this.instance = instance;
+    return this;
+  }
+
+  /**
+   * Returns the index of the instance a hit found, for hits on an {@link FlixelInstancedModel}.
+   *
+   * @return The instance index, or {@code -1} for every other hit.
+   */
+  public int getInstance() {
+    return instance;
   }
 }
