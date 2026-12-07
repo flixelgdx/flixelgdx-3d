@@ -50,18 +50,20 @@ import java.util.Arrays;
  * <p>What is read: buffers (the GLB binary chunk, external files and base64 {@code data:} URIs), buffer views with a
  * stride, accessors of every component type (normalized or not), mesh primitives (triangles, triangle strips and
  * triangle fans; points and lines are skipped with a warning), the {@code POSITION}, {@code NORMAL},
- * {@code TEXCOORD_n} and {@code TANGENT} attributes, indices, materials (base color, metallic, roughness, emissive
+ * {@code TEXCOORD_n}, {@code TANGENT}, {@code JOINTS_0} and {@code WEIGHTS_0} attributes (weights are made to add up to
+ * 1), indices, materials (base color, metallic, roughness, emissive
  * with {@code KHR_materials_emissive_strength}, alpha mode, double-sided, and the base color, metallic-roughness,
  * normal, occlusion and emissive textures with their scale and strength), textures with their samplers, images, nodes
- * the default scene, and animations (channels and samplers with {@code STEP}, {@code LINEAR} and {@code CUBICSPLINE}
+ * skins (joints, inverse bind matrices and skeleton), the default scene, and animations (channels and samplers with {@code STEP}, {@code LINEAR} and {@code CUBICSPLINE}
  * interpolation, moving, turning and scaling nodes or setting morph target weights), which become
  * {@link FlixelModelClip}s. A primitive whose material has a normal map but no {@code TANGENT} attribute gets tangents
  * computed with {@link FlixelMesh#computeTangents(float[], int[])}, as the specification asks.
  *
  * <p>Meshes have one set of texture coordinates, so every texture of a material is read with the coordinates (and
  * {@code KHR_texture_transform}) of its first texture, in the order base color, metallic-roughness, normal, occlusion,
- * emissive. A texture that asks for other coordinates or another transform logs a warning. Skins, morph targets and
- * cameras are ignored but do not stop the file from loading.
+ * emissive. A texture that asks for other coordinates or another transform logs a warning. Only the first four joint
+ * influences of a vertex ({@code JOINTS_0} and {@code WEIGHTS_0}) are read. Morph targets and cameras are ignored but
+ * do not stop the file from loading.
  */
 @SuppressWarnings("jlint:hot-path-allocation")
 final class FlixelGltf {
@@ -101,6 +103,7 @@ final class FlixelGltf {
   final FlixelGltf.Texture[] textures;
   final FlixelGltf.Image[] images;
   final FlixelGltf.Node[] nodes;
+  final FlixelGltf.Skin[] skins;
   final FlixelModelClip[] clips;
   final int[] roots;
 
@@ -190,6 +193,7 @@ final class FlixelGltf {
     MeshList meshData = readMeshes();
     meshes = meshData.meshes;
     primitives = meshData.primitives;
+    skins = readSkins();
     nodes = readNodes();
     clips = readAnimations();
     roots = readScene();
@@ -657,6 +661,21 @@ final class FlixelGltf {
       warn(what + " has no " + uvName + " attribute for its texture, so every vertex uses the top-left pixel.");
     }
 
+    short[] joints = null;
+    float[] weights = null;
+    int jointAccessor = index(attributes, "JOINTS_0", accessors.length, what);
+    int weightAccessor = index(attributes, "WEIGHTS_0", accessors.length, what);
+    if (jointAccessor >= 0 && weightAccessor >= 0) {
+      joints = readJoints(accessor(jointAccessor), vertexCount, what + " JOINTS_0");
+      weights = readWeights(accessor(weightAccessor), vertexCount, what + " WEIGHTS_0");
+    } else if (jointAccessor >= 0 || weightAccessor >= 0) {
+      warn(what + " has only one of JOINTS_0 and WEIGHTS_0, so it is not skinned.");
+    }
+    if (joints != null && (attributes.has("JOINTS_1") || attributes.has("WEIGHTS_1"))) {
+      warn(what + " has more than four joint influences per vertex; only the first four (JOINTS_0 and WEIGHTS_0) "
+          + "are used.");
+    }
+
     int[] indices;
     int indexAccessor = index(primitive, "indices", accessors.length, what);
     if (indexAccessor >= 0) {
@@ -672,8 +691,9 @@ final class FlixelGltf {
     if (normals < 0) {
       // The specification asks for flat normals here, and for the file's tangents to be ignored.
       FlixelGltf.Primitive flat = flatNormals(vertices, indices, material);
-      return !normalMap ? flat : new FlixelGltf.Primitive(flat.vertices(), flat.indices(),
-          FlixelMesh.computeTangents(flat.vertices(), flat.indices()), material);
+      return new FlixelGltf.Primitive(flat.vertices(), flat.indices(),
+          normalMap ? FlixelMesh.computeTangents(flat.vertices(), flat.indices()) : null, material,
+          joints != null ? expand(joints, indices) : null, weights != null ? expand(weights, 4, indices) : null);
     }
     float[] tangents = null;
     int tangentAccessor = index(attributes, "TANGENT", accessors.length, what);
@@ -686,7 +706,59 @@ final class FlixelGltf {
     } else if (normalMap) {
       tangents = FlixelMesh.computeTangents(vertices, indices);
     }
-    return new FlixelGltf.Primitive(vertices, indices, tangents, material);
+    return new FlixelGltf.Primitive(vertices, indices, tangents, material, joints, weights);
+  }
+
+  // Reads JOINTS_0: four unsigned 8-bit or 16-bit joint indices per vertex, kept as 16-bit values.
+  private short[] readJoints(FlixelGltf.Accessor accessor, int vertexCount, String what) {
+    expect(accessor, 4, what);
+    sameCount(accessor, vertexCount, what);
+    if (accessor.normalized
+        || accessor.type != COMPONENT_UNSIGNED_BYTE && accessor.type != COMPONENT_UNSIGNED_SHORT) {
+      throw fail(what + " must hold unsigned 8-bit or 16-bit integers.");
+    }
+    short[] out = new short[vertexCount * 4];
+    int size = componentSize(accessor.type);
+    for (int v = 0; v < vertexCount; v++) {
+      int at = accessor.offset + v * accessor.stride;
+      for (int c = 0; c < 4; c++) {
+        out[v * 4 + c] = (short) component(accessor.data, at + c * size, accessor.type, false);
+      }
+    }
+    return out;
+  }
+
+  // Reads WEIGHTS_0 (floats, or normalized unsigned 8-bit or 16-bit integers) and makes each vertex's weights add up
+  // to 1, as the specification asks of the file.
+  private float[] readWeights(FlixelGltf.Accessor accessor, int vertexCount, String what) {
+    expect(accessor, 4, what);
+    sameCount(accessor, vertexCount, what);
+    if (accessor.type != COMPONENT_FLOAT && !(accessor.normalized && (accessor.type == COMPONENT_UNSIGNED_BYTE
+        || accessor.type == COMPONENT_UNSIGNED_SHORT))) {
+      throw fail(what + " must hold floats or normalized unsigned 8-bit or 16-bit integers.");
+    }
+    float[] out = new float[vertexCount * 4];
+    readInto(accessor, out, 4);
+    FlixelMesh.normalizeWeights(out);
+    return out;
+  }
+
+  // Copies four 16-bit values per vertex into one entry per index, the way flatNormals(...) copies the vertices.
+  private static short[] expand(short[] values, int[] indices) {
+    short[] out = new short[indices.length * 4];
+    for (int i = 0; i < indices.length; i++) {
+      System.arraycopy(values, indices[i] * 4, out, i * 4, 4);
+    }
+    return out;
+  }
+
+  // Copies the given number of floats per vertex into one entry per index, the way flatNormals(...) copies vertices.
+  private static float[] expand(float[] values, int per, int[] indices) {
+    float[] out = new float[indices.length * per];
+    for (int i = 0; i < indices.length; i++) {
+      System.arraycopy(values, indices[i] * per, out, i * per, per);
+    }
+    return out;
   }
 
   private int[] toTriangles(int[] indices, int mode, String what) {
@@ -754,6 +826,48 @@ final class FlixelGltf {
       }
     }
     return new FlixelGltf.Primitive(out, outIndices, null, material);
+  }
+
+  private FlixelGltf.Skin[] readSkins() {
+    int count = count("skins");
+    int nodeCount = count("nodes");
+    FlixelGltf.Skin[] out = new FlixelGltf.Skin[count];
+    FlixelJsonValue list = root.get("skins");
+    for (int i = 0; i < count; i++) {
+      String what = "skin " + i;
+      FlixelJsonValue skin = object(list.get(i), what);
+      FlixelJsonValue jointList = skin.get("joints");
+      if (jointList == null || !jointList.isArray() || jointList.getSize() == 0) {
+        throw fail(what + " has no joints.");
+      }
+      int[] joints = new int[jointList.getSize()];
+      for (int j = 0; j < joints.length; j++) {
+        joints[j] = indexValue(jointList.get(j), nodeCount, what + " joints");
+      }
+      float[] inverseBinds = new float[joints.length * 16];
+      int matrices = index(skin, "inverseBindMatrices", accessors.length, what);
+      if (matrices >= 0) {
+        FlixelGltf.Accessor accessor = accessor(matrices);
+        expect(accessor, 16, what + " inverseBindMatrices");
+        if (accessor.count < joints.length || accessor.type != COMPONENT_FLOAT) {
+          throw fail(what + " needs " + joints.length + " float inverse bind matrices, one per joint.");
+        }
+        float[] all = new float[accessor.count * 16];
+        readInto(accessor, all, 16);
+        System.arraycopy(all, 0, inverseBinds, 0, inverseBinds.length);
+      } else {
+        // Without inverse bind matrices, every joint's is the identity.
+        for (int j = 0; j < joints.length; j++) {
+          inverseBinds[j * 16] = 1f;
+          inverseBinds[j * 16 + 5] = 1f;
+          inverseBinds[j * 16 + 10] = 1f;
+          inverseBinds[j * 16 + 15] = 1f;
+        }
+      }
+      out[i] = new FlixelGltf.Skin(skin.getString("name", null), joints, inverseBinds,
+          index(skin, "skeleton", nodeCount, what));
+    }
+    return out;
   }
 
   private FlixelGltf.Node[] readNodes() {
@@ -828,10 +942,29 @@ final class FlixelGltf {
         weights = new float[meshes[mesh].targets()];
         floats(node, "weights", weights, what);
       }
-      out[i] = new FlixelGltf.Node(node.getString("name", null), mesh, parents[i], node.getInt("skin", -1), trs,
-          weights);
+      int skin = index(node, "skin", skins.length, what);
+      if (skin >= 0 && mesh >= 0) {
+        checkJoints(meshes[mesh], skins[skin].joints().length, what);
+      }
+      out[i] = new FlixelGltf.Node(node.getString("name", null), mesh, parents[i], skin, trs, weights);
     }
     return out;
+  }
+
+  // Fails when a vertex of the mesh points to a joint the node's skin does not have.
+  private void checkJoints(FlixelGltf.Mesh mesh, int jointCount, String what) {
+    for (int p = mesh.first(); p < mesh.first() + mesh.count(); p++) {
+      short[] joints = primitives[p].joints();
+      if (joints == null) {
+        continue;
+      }
+      for (short joint : joints) {
+        if ((joint & 0xFFFF) >= jointCount) {
+          throw fail(what + " is skinned with " + jointCount + " joints, but its mesh uses joint " + (joint & 0xFFFF)
+              + ".");
+        }
+      }
+    }
   }
 
   // Splits a matrix that has no shear (glTF requires that) into translation, rotation and scale.
@@ -1360,8 +1493,24 @@ final class FlixelGltf {
     }
   }
 
-  /** One primitive, already in the extension's vertex layout, with its tangents or null and its material or -1. */
-  record Primitive(float[] vertices, int[] indices, float @Nullable [] tangents, int material) {
+  /**
+   * One primitive, already in the extension's vertex layout, with its tangents or null, its material or -1, and its
+   * four joints and weights per vertex or null.
+   */
+  record Primitive(float[] vertices, int[] indices, float @Nullable [] tangents, int material,
+      short @Nullable [] joints, float @Nullable [] weights) {
+
+    /** Creates a primitive that is not skinned. */
+    Primitive(float[] vertices, int[] indices, float @Nullable [] tangents, int material) {
+      this(vertices, indices, tangents, material, null, null);
+    }
+  }
+
+  /**
+   * A skin: its name, the nodes that are its joints, one inverse bind matrix per joint (16 floats each, column by
+   * column), and the node at the root of its skeleton or -1.
+   */
+  record Skin(@Nullable String name, int[] joints, float[] inverseBinds, int skeleton) {
   }
 
   /**

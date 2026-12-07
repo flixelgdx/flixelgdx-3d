@@ -231,7 +231,7 @@ class FlixelModelDataTest {
   @Test
   void meshesNodesAndTheSceneKeepTheirIndicesAndNames() {
     FlixelModelData data = write("models/tree.gltf", TestGltf.hierarchy().replace("\"name\":\"door\",",
-        "\"name\":\"door\",\"skin\":0,"));
+        "\"name\":\"door\",\"skin\":0,").replace("\"scene\":0,", "\"skins\":[{\"joints\":[0]}],\"scene\":0,"));
     assertEquals("models/tree.gltf", data.getPath());
     assertEquals(1, data.getMeshCount());
     assertEquals("shape", data.getMeshName(0));

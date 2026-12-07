@@ -33,6 +33,7 @@ import org.flixelgdx.functional.FlixelDestroyable;
 import org.flixelgdx.graphics.FlixelGraphic;
 import org.flixelgdx.graphics.FlixelImage;
 import org.flixelgdx.graphics.FlixelTexture;
+import org.flixelgdx.math.FlixelMatrix;
 import org.flixelgdx.util.FlixelColor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -97,6 +98,11 @@ public final class FlixelModelData implements FlixelDestroyable {
   private final float[] nodeWeights;
   private final int[] nodeWeightStarts;
   private final int[] roots;
+  private final int[][] skinJoints;
+  private final float[][] skinInverseBinds;
+  private final String[] skinNames;
+  // The box around the vertices each joint pulls, in that joint's bind space, for every skinned node (else null).
+  private final float[][] nodeJointBoxes;
   private final FlixelModelClip[] clips;
   private final String[] clipNames;
   private final FlixelTexture[] ownedTextures;
@@ -156,7 +162,8 @@ public final class FlixelModelData implements FlixelDestroyable {
     boolean needsDefault = false;
     for (int i = 0; i < primitiveCount; i++) {
       FlixelGltf.Primitive primitive = gltf.primitives[i];
-      primitives[i] = new FlixelMesh(primitive.vertices(), primitive.indices(), primitive.tangents());
+      primitives[i] = new FlixelMesh(primitive.vertices(), primitive.indices(), primitive.tangents(),
+          primitive.joints(), primitive.weights());
       primitiveMaterials[i] = primitive.material();
       needsDefault |= primitive.material() < 0;
     }
@@ -209,6 +216,32 @@ public final class FlixelModelData implements FlixelDestroyable {
         float[] source = own != null ? own : gltf.meshes[mesh].weights();
         System.arraycopy(source, 0, nodeWeights, nodeWeightStarts[i], source.length);
       }
+    }
+    int skinCount = gltf.skins.length;
+    skinJoints = new int[skinCount][];
+    skinInverseBinds = new float[skinCount][];
+    skinNames = new String[skinCount];
+    for (int i = 0; i < skinCount; i++) {
+      skinJoints[i] = gltf.skins[i].joints();
+      skinInverseBinds[i] = gltf.skins[i].inverseBinds();
+      skinNames[i] = gltf.skins[i].name();
+    }
+    nodeJointBoxes = new float[nodeCount][];
+    for (int i = 0; i < nodeCount; i++) {
+      int skin = nodeSkins[i];
+      int mesh = nodeMeshes[i];
+      if (skin < 0 || mesh < 0) {
+        continue;
+      }
+      float[] boxes = clearJointBoxes(new float[skinJoints[skin].length * 6]);
+      for (int p = meshFirst[mesh]; p < meshFirst[mesh] + meshCounts[mesh]; p++) {
+        FlixelMesh primitive = primitives[p];
+        if (primitive.isSkinned()) {
+          addJointBoxes(primitive.getVertices(), primitive.getJoints(), primitive.getWeights(), skinInverseBinds[skin],
+              boxes);
+        }
+      }
+      nodeJointBoxes[i] = boxes;
     }
     roots = gltf.roots;
     nodeInScene = new boolean[nodeCount];
@@ -292,6 +325,16 @@ public final class FlixelModelData implements FlixelDestroyable {
   }
 
   /**
+   * Returns the index of the first skin with the given name.
+   *
+   * @param name The name of the skin in the file.
+   * @return The skin index, or -1 when no skin has that name.
+   */
+  public int findSkin(@NotNull String name) {
+    return find(skinNames, name);
+  }
+
+  /**
    * Returns the index of the first animation clip with the given name.
    *
    * @param name The name of the animation in the file.
@@ -358,6 +401,70 @@ public final class FlixelModelData implements FlixelDestroyable {
   public float @NotNull [] getNodeTransform(int node, float @NotNull [] out) {
     System.arraycopy(nodeTransforms, node * 10, out, 0, 10);
     return out;
+  }
+
+  /**
+   * Makes every joint box of an array empty, ready for {@link #addJointBoxes(float[], short[], float[], float[],
+   * float[])}.
+   *
+   * @param boxes Six floats per joint (the smallest x, y and z, then the largest).
+   * @return {@code boxes}, for chaining.
+   */
+  static float[] clearJointBoxes(float[] boxes) {
+    for (int at = 0; at < boxes.length; at += 6) {
+      boxes[at] = Float.POSITIVE_INFINITY;
+      boxes[at + 1] = Float.POSITIVE_INFINITY;
+      boxes[at + 2] = Float.POSITIVE_INFINITY;
+      boxes[at + 3] = Float.NEGATIVE_INFINITY;
+      boxes[at + 4] = Float.NEGATIVE_INFINITY;
+      boxes[at + 5] = Float.NEGATIVE_INFINITY;
+    }
+    return boxes;
+  }
+
+  /**
+   * Grows the box of every joint around the vertices it pulls, measured in the joint's bind space (each position
+   * times the joint's inverse bind matrix).
+   *
+   * <p>A skinned vertex lands on a weighted average of where each of its joints would put it, so it always lies inside
+   * the box around its joints' boxes once each is moved by its joint matrix. That makes the moved boxes a safe frustum
+   * culling box for the bent mesh, without walking its vertices every frame.
+   *
+   * @param vertices The mesh's vertices, {@value FlixelMesh#FLOATS_PER_VERTEX} floats each.
+   * @param joints Four joints per vertex.
+   * @param weights Four weights per vertex; joints with a weight of 0 are skipped.
+   * @param inverseBinds One inverse bind matrix per joint, 16 floats each.
+   * @param boxes Six floats per joint, grown in place.
+   */
+  static void addJointBoxes(float[] vertices, short[] joints, float[] weights, float[] inverseBinds, float[] boxes) {
+    int jointCount = boxes.length / 6;
+    for (int v = 0, n = vertices.length / FlixelMesh.FLOATS_PER_VERTEX; v < n; v++) {
+      int at = v * FlixelMesh.FLOATS_PER_VERTEX;
+      float x = vertices[at];
+      float y = vertices[at + 1];
+      float z = vertices[at + 2];
+      for (int k = 0; k < FlixelMesh.INFLUENCES; k++) {
+        int joint = joints[v * FlixelMesh.INFLUENCES + k] & 0xFFFF;
+        if (!(weights[v * FlixelMesh.INFLUENCES + k] > 0f) || joint >= jointCount) {
+          continue;
+        }
+        float[] m = inverseBinds;
+        int o = joint * 16;
+        float bx = m[o + FlixelMatrix.M00] * x + m[o + FlixelMatrix.M01] * y + m[o + FlixelMatrix.M02] * z
+            + m[o + FlixelMatrix.M03];
+        float by = m[o + FlixelMatrix.M10] * x + m[o + FlixelMatrix.M11] * y + m[o + FlixelMatrix.M12] * z
+            + m[o + FlixelMatrix.M13];
+        float bz = m[o + FlixelMatrix.M20] * x + m[o + FlixelMatrix.M21] * y + m[o + FlixelMatrix.M22] * z
+            + m[o + FlixelMatrix.M23];
+        int b = joint * 6;
+        boxes[b] = Math.min(boxes[b], bx);
+        boxes[b + 1] = Math.min(boxes[b + 1], by);
+        boxes[b + 2] = Math.min(boxes[b + 2], bz);
+        boxes[b + 3] = Math.max(boxes[b + 3], bx);
+        boxes[b + 4] = Math.max(boxes[b + 4], by);
+        boxes[b + 5] = Math.max(boxes[b + 5], bz);
+      }
+    }
   }
 
   private static @Nullable FlixelGraphic loadGraphic(FlixelAssetManager assets, String imagePath, int index) {
@@ -576,7 +683,7 @@ public final class FlixelModelData implements FlixelDestroyable {
   }
 
   /**
-   * Returns the skin of a node, kept for skinning, which is not supported yet.
+   * Returns the skin of a node: the skeleton that bends the node's mesh.
    *
    * @param node The node index.
    * @return The skin index, or -1 when the node has none.
@@ -594,6 +701,50 @@ public final class FlixelModelData implements FlixelDestroyable {
    */
   public int getMorphTargetCount(int mesh) {
     return meshTargets[mesh];
+  }
+
+  /**
+   * Returns the number of skins in the file.
+   *
+   * @return The skin count.
+   */
+  public int getSkinCount() {
+    return skinJoints.length;
+  }
+
+  /**
+   * Returns the number of joints of a skin, the bones of its skeleton.
+   *
+   * @param skin The skin index.
+   * @return The joint count, at least 1.
+   */
+  public int getSkinJointCount(int skin) {
+    return skinJoints[skin].length;
+  }
+
+  /**
+   * Returns the node that is one joint of a skin.
+   *
+   * @param skin The skin index.
+   * @param joint The joint index inside the skin, the number the mesh's vertices use.
+   * @return The node index.
+   */
+  public int getSkinJoint(int skin, int joint) {
+    return skinJoints[skin][joint];
+  }
+
+  /**
+   * Copies the inverse bind matrix of a joint: the matrix that brings the mesh from where it was modeled into the
+   * joint's own space, so the joint's current world matrix can carry it from there.
+   *
+   * @param skin The skin index.
+   * @param joint The joint index inside the skin.
+   * @param out The matrix to fill.
+   * @return {@code out}, for chaining.
+   */
+  public @NotNull FlixelMatrix getSkinInverseBind(int skin, int joint, @NotNull FlixelMatrix out) {
+    System.arraycopy(skinInverseBinds[skin], joint * 16, out.val, 0, 16);
+    return out;
   }
 
   /**
@@ -624,6 +775,28 @@ public final class FlixelModelData implements FlixelDestroyable {
    */
   public boolean isNodeInScene(int node) {
     return nodeInScene[node];
+  }
+
+  /**
+   * Returns the inverse bind matrices of a skin, 16 floats per joint. The array belongs to the data: read it, but do
+   * not change it.
+   *
+   * @param skin The skin index.
+   * @return The matrices.
+   */
+  float[] getSkinInverseBinds(int skin) {
+    return skinInverseBinds[skin];
+  }
+
+  /**
+   * Returns the joint boxes of a skinned node (see {@link #addJointBoxes(float[], short[], float[], float[], float[])}).
+   * The array belongs to the data: read it, but do not change it.
+   *
+   * @param node The node index.
+   * @return Six floats per joint of the node's skin, or {@code null} when the node has no skin or no mesh.
+   */
+  float @Nullable [] getNodeJointBoxes(int node) {
+    return nodeJointBoxes[node];
   }
 
   /**

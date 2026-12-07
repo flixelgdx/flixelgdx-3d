@@ -412,7 +412,7 @@ class FlixelGltfTest {
         "nodes":[{"name":"body","children":[1],"translation":[1,2,3],"scale":[2,2,2]},
          {"name":"door","mesh":0,"rotation":[0,0.7071068,0,0.7071068]},
          {"name":"mirror","matrix":[-2,0,0,0, 0,3,0,0, 0,0,4,0, 5,6,7,1]},
-         {"name":"lamp","camera":0,"skin":0}]""");
+         {"name":"lamp","camera":0,"skin":0}]""").replace("\"scene\":0,", "\"skins\":[{\"joints\":[3]}],\"scene\":0,");
     FlixelGltf gltf = TestGltf.parse(json);
     assertEquals(4, gltf.nodes.length);
     FlixelGltf.Node body = gltf.nodes[0];

@@ -76,6 +76,15 @@ import java.util.Objects;
  * has a normal map. They are kept in their own array and GPU buffer, next to the vertices, so meshes without normal maps
  * never pay for them.
  *
+ * <h2>Skinning</h2>
+ *
+ * <p>A skinned mesh bends with a skeleton, like a glove on a hand. Each vertex names up to four <em>joints</em> (the
+ * bones of the skeleton, by their index in the model file's skin) and how much each one pulls it (its
+ * <em>weights</em>, which add up to 1): a vertex on the elbow may follow the upper arm by half and the forearm by
+ * half. The joints and weights are optional, {@value #INFLUENCES} of each per vertex, kept in their own arrays and GPU
+ * buffers like tangents, so meshes that do not bend never pay for them. A glTF model's skinned meshes get them from the
+ * file; {@link FlixelModel} poses the skeleton and the renderer bends the vertices on the GPU.
+ *
  * <h2>Bounds</h2>
  *
  * <p>When a mesh is created it measures the box around its vertices once ({@link #getBounds()}). The renderer moves
@@ -97,6 +106,9 @@ public class FlixelMesh {
   /** The number of floats in one tangent: a direction (3) and the handedness sign (1). */
   public static final int FLOATS_PER_TANGENT = 4;
 
+  /** The number of joints that may pull each vertex of a skinned mesh, and of weights that say how much. */
+  public static final int INFLUENCES = 4;
+
   private static final int DEFAULT_SPHERE_SEGMENTS = 32;
   private static final int DEFAULT_SPHERE_RINGS = 16;
 
@@ -115,6 +127,8 @@ public class FlixelMesh {
   private final FlixelBox3 bounds = new FlixelBox3();
   private final int vertexCount;
   private float @Nullable [] tangents;
+  private final short @Nullable [] joints;
+  private final float @Nullable [] weights;
   private GpuBuffer vertexBuffer;
   private GpuBuffer indexBuffer;
   @Nullable
@@ -153,6 +167,30 @@ public class FlixelMesh {
    *     tangent per vertex.
    */
   public FlixelMesh(float @NotNull [] vertices, int @NotNull [] indices, float @Nullable [] tangents) {
+    this(vertices, indices, tangents, null, null);
+  }
+
+  /**
+   * Creates a mesh from vertex, index, tangent and skin data.
+   *
+   * <p>The arrays are kept, not copied, so do not change them after the mesh was drawn for the first time: the GPU
+   * would keep showing the old data.
+   *
+   * @param vertices The vertices, {@value #FLOATS_PER_VERTEX} floats each, in the order described above.
+   * @param indices The triangles, three vertex indices each.
+   * @param tangents One tangent per vertex, {@value #FLOATS_PER_TANGENT} floats each (see the class description), or
+   *     {@code null} for none.
+   * @param joints {@value #INFLUENCES} joint indices per vertex, as unsigned 16-bit values (read them with
+   *     {@code joint & 0xFFFF}), or {@code null} for a mesh that is not skinned.
+   * @param weights {@value #INFLUENCES} weights per vertex, one for each of its joints, adding up to 1 (see
+   *     {@link #normalizeWeights(float[])}), or {@code null} for a mesh that is not skinned.
+   * @throws IllegalArgumentException If {@code vertices} is not a whole number of vertices, {@code indices} is not
+   *     a whole number of triangles, an index points past the last vertex, {@code tangents} does not hold one
+   *     tangent per vertex, only one of {@code joints} and {@code weights} is given, or they do not hold
+   *     {@value #INFLUENCES} values per vertex.
+   */
+  public FlixelMesh(float @NotNull [] vertices, int @NotNull [] indices, float @Nullable [] tangents,
+      short @Nullable [] joints, float @Nullable [] weights) {
     Objects.requireNonNull(vertices, "The vertices cannot be null.");
     Objects.requireNonNull(indices, "The indices cannot be null.");
     if (vertices.length % FLOATS_PER_VERTEX != 0) {
@@ -173,9 +211,18 @@ public class FlixelMesh {
       throw new IllegalArgumentException("The tangent array has " + tangents.length + " floats, but " + count
           + " vertices need " + count * FLOATS_PER_TANGENT + ".");
     }
+    if ((joints == null) != (weights == null)) {
+      throw new IllegalArgumentException("A skinned mesh needs both joints and weights.");
+    }
+    if (joints != null && (joints.length != count * INFLUENCES || weights.length != count * INFLUENCES)) {
+      throw new IllegalArgumentException("A skinned mesh needs " + INFLUENCES + " joints and " + INFLUENCES
+          + " weights for each of its " + count + " vertices.");
+    }
     this.vertices = vertices;
     this.indices = indices;
     this.tangents = tangents;
+    this.joints = joints;
+    this.weights = weights;
     this.vertexCount = count;
     for (int v = 0; v < vertices.length; v += FLOATS_PER_VERTEX) {
       bounds.extend(vertices[v], vertices[v + 1], vertices[v + 2]);
@@ -536,6 +583,35 @@ public class FlixelMesh {
   }
 
   /**
+   * Makes the {@value #INFLUENCES} weights of every vertex add up to 1, the way skinning expects them.
+   *
+   * <p>Negative weights count as 0. A vertex whose weights add up to 0 gets a weight of 1 on its first joint, so it
+   * still follows the skeleton instead of collapsing to the origin.
+   *
+   * @param weights {@value #INFLUENCES} weights per vertex, changed in place.
+   */
+  public static void normalizeWeights(float @NotNull [] weights) {
+    for (int at = 0; at + INFLUENCES <= weights.length; at += INFLUENCES) {
+      float sum = 0f;
+      for (int i = 0; i < INFLUENCES; i++) {
+        float weight = weights[at + i] > 0f ? weights[at + i] : 0f;
+        weights[at + i] = weight;
+        sum += weight;
+      }
+      if (sum > 0f && Float.isFinite(sum)) {
+        for (int i = 0; i < INFLUENCES; i++) {
+          weights[at + i] /= sum;
+        }
+      } else {
+        weights[at] = 1f;
+        for (int i = 1; i < INFLUENCES; i++) {
+          weights[at + i] = 0f;
+        }
+      }
+    }
+  }
+
+  /**
    * Frees the GPU copy of this mesh. A destroyed mesh is skipped when drawn, and cannot be used again.
    *
    * <p>The mesh is not destroyed when a model that uses it is destroyed, because other models may share it.
@@ -638,6 +714,15 @@ public class FlixelMesh {
   }
 
   /**
+   * Returns whether the mesh carries joints and weights, so it can bend with a skeleton.
+   *
+   * @return {@code true} when it was created with joints and weights.
+   */
+  public boolean isSkinned() {
+    return joints != null;
+  }
+
+  /**
    * Returns the number of indices, three per triangle.
    *
    * @return The length of the index array.
@@ -714,6 +799,25 @@ public class FlixelMesh {
    */
   public float @Nullable [] getTangents() {
     return tangents;
+  }
+
+  /**
+   * Returns the joints of a skinned mesh. The array belongs to the mesh; read it, but do not change it.
+   *
+   * @return {@value #INFLUENCES} joint indices per vertex, as unsigned 16-bit values ({@code joint & 0xFFFF}), or
+   *     {@code null} when the mesh is not skinned.
+   */
+  public short @Nullable [] getJoints() {
+    return joints;
+  }
+
+  /**
+   * Returns the weights of a skinned mesh. The array belongs to the mesh; read it, but do not change it.
+   *
+   * @return {@value #INFLUENCES} weights per vertex, or {@code null} when the mesh is not skinned.
+   */
+  public float @Nullable [] getWeights() {
+    return weights;
   }
 
   public int getVertexCount() {
