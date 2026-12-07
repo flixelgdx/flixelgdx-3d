@@ -26,6 +26,7 @@ package org.flixelgdx.g3d;
 import org.flixelgdx.Flixel;
 import org.flixelgdx.backend.gpu.FlixelGpuBootstrap;
 import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
+import org.flixelgdx.graphics.FlixelGraphic;
 import org.flixelgdx.graphics.FlixelGraphicsManager;
 import org.flixelgdx.graphics.FlixelImage;
 import org.flixelgdx.graphics.FlixelTexture;
@@ -284,6 +285,53 @@ class FlixelInstancingGpuTest {
     scene.getLights().get(0).setCastShadows(false);
     assertFrameIsValid();
     assertEquals(3, renderer().getShadowFrameDraws());
+    texture.destroy();
+  }
+
+  @Test
+  void spriteBatchesDrawAndCastShadowsInOneCommandEachWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(64, 32);
+    image.fill(0xFFFFFF80);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelShader3d own = new FlixelShader3d(TestShaders.INSTANCED, "instanced");
+    FlixelSpriteBatch3d[] batches = new FlixelSpriteBatch3d[5];
+    for (int b = 0; b < batches.length; b++) {
+      FlixelSpriteBatch3d batch = new FlixelSpriteBatch3d()
+          .loadGraphic(new FlixelGraphic(Flixel.assets, "test://sheet" + b, texture), 32, 32)
+          .setBillboard(FlixelSprite3d.Billboard.values()[b % 3]);
+      for (int i = 0; i < 200; i++) {
+        batch.addSprite((i % 20) * 0.2f - 2f, 0f, -b - (i / 20) * 0.2f, i % 2);
+        batch.setSpriteFlip(i, i % 3 == 0, false).setSpriteColor(i, 1f, 1f, 1f, 0.5f + (i % 2) * 0.5f);
+      }
+      batches[b] = batch;
+      scene.add(batch);
+    }
+    batches[1].setLit(true);
+    batches[2].setAlphaMode(FlixelMaterial.AlphaMode.BLEND);
+    batches[3].setMaterial(new FlixelMaterial(own).setDoubleSided(true));
+    batches[4].setScale(-1f, 1f, 1f);
+    scene.add(new FlixelModel(FlixelMesh.plane(20f, 20f), FlixelMaterial.lit(FlixelColor.WHITE)));
+    scene.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+    scene.setExponentialFog(0.05f);
+    assertFrameIsValid();
+    assertEquals(6, renderer().getFrameDraws(), "one draw per batch, and the floor");
+    assertEquals(5, renderer().getShadowFrameDraws(), "every batch but the blended one, and the floor");
+    assertTrue(renderer().hasShadowPipeline(FlixelRenderer3d.SHADOW_SPRITES, true, FlixelRenderer3d.CULL_NONE,
+        false), "cut-out sprites cast cut-out shadows");
+    assertTrue(renderer().hasPipeline(FlixelRenderer3d.pipelineKey(FlixelShader3d.unlit(),
+        FlixelRenderer3d.LAYOUT_SPRITES, FlixelRenderer3d.CULL_NONE, false, FlixelMaterial.AlphaMode.MASK)));
+    long sent = batches[0].getInstances().getUploadedBytes();
+    assertEquals(200L * FlixelWgsl3d.SPRITE_INSTANCE_STRIDE, sent);
+    batches[0].setSpriteFrame(7, 0);
+    scene.setRetro(true);
+    assertFrameIsValid();
+    assertEquals(sent + FlixelWgsl3d.SPRITE_INSTANCE_STRIDE, batches[0].getInstances().getUploadedBytes(),
+        "one animated sprite sends one row");
+    assertTrue(own.isValid());
+    for (FlixelSpriteBatch3d batch : batches) {
+      batch.destroy();
+    }
+    own.destroy();
     texture.destroy();
   }
 }

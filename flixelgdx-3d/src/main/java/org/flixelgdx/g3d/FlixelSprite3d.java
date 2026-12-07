@@ -111,6 +111,7 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
   /** The alpha below which pixels are cut out by a new sprite's material. */
   public static final float DEFAULT_ALPHA_CUTOFF = 0.5f;
 
+  private static final float[] AXES = new float[9];
   @Nullable
   private static FlixelMesh quad;
 
@@ -429,84 +430,19 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
     float px = w[FlixelMatrix.M03];
     float py = w[FlixelMatrix.M13];
     float pz = w[FlixelMatrix.M23];
-    float ax;
-    float ay;
-    float az;
-    float bx;
-    float by;
-    float bz;
-    float cx;
-    float cy;
-    float cz;
-    if (billboard == Billboard.NONE) {
-      ax = w[FlixelMatrix.M00];
-      ay = w[FlixelMatrix.M10];
-      az = w[FlixelMatrix.M20];
-      bx = w[FlixelMatrix.M01];
-      by = w[FlixelMatrix.M11];
-      bz = w[FlixelMatrix.M21];
-      cx = w[FlixelMatrix.M02];
-      cy = w[FlixelMatrix.M12];
-      cz = w[FlixelMatrix.M22];
-    } else {
-      float[] c = camera.getWorldMatrix().val;
-      float sx = getScaleX();
-      float sy = getScaleY();
-      float sz = getScaleZ();
-      if (billboard == Billboard.SPHERICAL) {
-        // The camera's own right, up and back axes: the picture stays parallel to the screen.
-        float rx = c[FlixelMatrix.M00];
-        float ry = c[FlixelMatrix.M10];
-        float rz = c[FlixelMatrix.M20];
-        float ux = c[FlixelMatrix.M01];
-        float uy = c[FlixelMatrix.M11];
-        float uz = c[FlixelMatrix.M21];
-        float fx = c[FlixelMatrix.M02];
-        float fy = c[FlixelMatrix.M12];
-        float fz = c[FlixelMatrix.M22];
-        float r = length(rx, ry, rz);
-        float u = length(ux, uy, uz);
-        float f = length(fx, fy, fz);
-        if (r == 0f || u == 0f || f == 0f) {
-          return false;
-        }
-        ax = rx / r * sx;
-        ay = ry / r * sx;
-        az = rz / r * sx;
-        bx = ux / u * sy;
-        by = uy / u * sy;
-        bz = uz / u * sy;
-        cx = fx / f * sz;
-        cy = fy / f * sz;
-        cz = fz / f * sz;
-      } else {
-        // Only the camera's heading counts: its back axis flattened onto the ground. When the camera looks
-        // straight down, its up axis (which then points ahead of it) gives the heading instead.
-        float fx = c[FlixelMatrix.M02];
-        float fz = c[FlixelMatrix.M22];
-        float f = length(fx, 0f, fz);
-        if (f < 1e-4f * length(c[FlixelMatrix.M02], c[FlixelMatrix.M12], fz)) {
-          fx = -c[FlixelMatrix.M01];
-          fz = -c[FlixelMatrix.M21];
-          f = length(fx, 0f, fz);
-        }
-        if (f == 0f) {
-          return false;
-        }
-        fx /= f;
-        fz /= f;
-        // Right is up crossed with forward, so the three axes stay right-handed.
-        ax = fz * sx;
-        ay = 0f;
-        az = -fx * sx;
-        bx = 0f;
-        by = sy;
-        bz = 0f;
-        cx = fx * sz;
-        cy = 0f;
-        cz = fz * sz;
-      }
+    float[] axes = AXES;
+    if (!billboardAxes(billboard, w, camera, getScaleX(), getScaleY(), getScaleZ(), axes)) {
+      return false;
     }
+    float ax = axes[0];
+    float ay = axes[1];
+    float az = axes[2];
+    float bx = axes[3];
+    float by = axes[4];
+    float bz = axes[5];
+    float cx = axes[6];
+    float cy = axes[7];
+    float cz = axes[8];
     float[] m = out.val;
     m[FlixelMatrix.M00] = ax * quadWidth;
     m[FlixelMatrix.M10] = ay * quadWidth;
@@ -621,6 +557,109 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
   }
 
   /**
+   * Writes the three axes a picture is placed along: right, up and back, three floats each, as {@link #getBillboard()}
+   * describes. {@link Billboard#NONE} uses the first three columns of the world matrix; the other modes use the
+   * camera, times the scales. {@link FlixelSpriteBatch3d} shares this math.
+   *
+   * @param billboard How the picture turns.
+   * @param world The world matrix values of the object.
+   * @param camera The camera the picture is seen through.
+   * @param sx The x scale, for the billboard modes.
+   * @param sy The y scale, for the billboard modes.
+   * @param sz The z scale, for the billboard modes.
+   * @param out Receives nine floats.
+   * @return {@code false} when the camera's axes are degenerate and no picture can be placed.
+   */
+  static boolean billboardAxes(Billboard billboard, float[] world, FlixelCamera3d camera, float sx, float sy,
+      float sz, float[] out) {
+    float ax;
+    float ay;
+    float az;
+    float bx;
+    float by;
+    float bz;
+    float cx;
+    float cy;
+    float cz;
+    if (billboard == Billboard.NONE) {
+      ax = world[FlixelMatrix.M00];
+      ay = world[FlixelMatrix.M10];
+      az = world[FlixelMatrix.M20];
+      bx = world[FlixelMatrix.M01];
+      by = world[FlixelMatrix.M11];
+      bz = world[FlixelMatrix.M21];
+      cx = world[FlixelMatrix.M02];
+      cy = world[FlixelMatrix.M12];
+      cz = world[FlixelMatrix.M22];
+    } else {
+      float[] c = camera.getWorldMatrix().val;
+      if (billboard == Billboard.SPHERICAL) {
+        // The camera's own right, up and back axes: the picture stays parallel to the screen.
+        float rx = c[FlixelMatrix.M00];
+        float ry = c[FlixelMatrix.M10];
+        float rz = c[FlixelMatrix.M20];
+        float ux = c[FlixelMatrix.M01];
+        float uy = c[FlixelMatrix.M11];
+        float uz = c[FlixelMatrix.M21];
+        float fx = c[FlixelMatrix.M02];
+        float fy = c[FlixelMatrix.M12];
+        float fz = c[FlixelMatrix.M22];
+        float r = length(rx, ry, rz);
+        float u = length(ux, uy, uz);
+        float f = length(fx, fy, fz);
+        if (r == 0f || u == 0f || f == 0f) {
+          return false;
+        }
+        ax = rx / r * sx;
+        ay = ry / r * sx;
+        az = rz / r * sx;
+        bx = ux / u * sy;
+        by = uy / u * sy;
+        bz = uz / u * sy;
+        cx = fx / f * sz;
+        cy = fy / f * sz;
+        cz = fz / f * sz;
+      } else {
+        // Only the camera's heading counts: its back axis flattened onto the ground. When the camera looks
+        // straight down, its up axis (which then points ahead of it) gives the heading instead.
+        float fx = c[FlixelMatrix.M02];
+        float fz = c[FlixelMatrix.M22];
+        float f = length(fx, 0f, fz);
+        if (f < 1e-4f * length(c[FlixelMatrix.M02], c[FlixelMatrix.M12], fz)) {
+          fx = -c[FlixelMatrix.M01];
+          fz = -c[FlixelMatrix.M21];
+          f = length(fx, 0f, fz);
+        }
+        if (f == 0f) {
+          return false;
+        }
+        fx /= f;
+        fz /= f;
+        // Right is up crossed with forward, so the three axes stay right-handed.
+        ax = fz * sx;
+        ay = 0f;
+        az = -fx * sx;
+        bx = 0f;
+        by = sy;
+        bz = 0f;
+        cx = fx * sz;
+        cy = 0f;
+        cz = fz * sz;
+      }
+    }
+    out[0] = ax;
+    out[1] = ay;
+    out[2] = az;
+    out[3] = bx;
+    out[4] = by;
+    out[5] = bz;
+    out[6] = cx;
+    out[7] = cy;
+    out[8] = cz;
+    return true;
+  }
+
+  /**
    * Writes the texture coordinate transform that shows a frame on the shared quad: two rows {@code (a, b, c)} for
    * {@code u = a * s + b * t + c} and {@code v} likewise, where {@code (s, t)} is the quad's own texture coordinate.
    * It handles flips and frames packed rotated 90 degrees clockwise in their atlas.
@@ -672,7 +711,7 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
   // Cuts a texture into a grid of equally sized frames, row by row from the top-left, like a 2D sprite. It only runs
   // while a graphic loads, never every frame.
   @SuppressWarnings("jlint:hot-path-allocation")
-  private static FlixelFrame[][] splitFrames(FlixelTexture texture, int frameWidth, int frameHeight) {
+  static FlixelFrame[][] splitFrames(FlixelTexture texture, int frameWidth, int frameHeight) {
     int columns = Math.max(1, texture.getWidth() / Math.max(1, frameWidth));
     int rows = Math.max(1, texture.getHeight() / Math.max(1, frameHeight));
     FlixelFrame[][] out = new FlixelFrame[rows][];

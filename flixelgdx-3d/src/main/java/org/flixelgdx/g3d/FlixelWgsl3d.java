@@ -1013,7 +1013,7 @@ public final class FlixelWgsl3d {
   public static final String SKINNED_TANGENT_VERTEX_ENTRY = "flixel3d_vs_skinned_tangent";
 
   /**
-   * The name a 3D shader file gives its optional vertex entry point for instanced draws ({@code FlixelInstancedModel}).
+   * The name a 3D shader file gives its optional vertex entry point for instanced draws ({@link FlixelInstancedModel}).
    * It takes a {@code Flixel3dVertexInput} and a {@code Flixel3dInstance}, and usually places the vertex with
    * {@code flixel3d_instance_matrix(inst)} inside {@code flixelObject.model}.
    */
@@ -1032,7 +1032,7 @@ public final class FlixelWgsl3d {
   public static final String INSTANCED_TANGENT_VERTEX_ENTRY = "flixel3d_vs_instanced_tangent";
 
   /**
-   * The name a 3D shader file gives its optional vertex entry point for sprite batches ({@code FlixelSpriteBatch3d}).
+   * The name a 3D shader file gives its optional vertex entry point for sprite batches ({@link FlixelSpriteBatch3d}).
    * It takes a {@code Flixel3dVertexInput} and a {@code Flixel3dSpriteInstance}, and usually places the corner with
    * {@code flixel3d_sprite_corner(in.position.xy, sprite)}.
    */
