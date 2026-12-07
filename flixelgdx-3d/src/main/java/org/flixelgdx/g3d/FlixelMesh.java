@@ -140,6 +140,8 @@ public class FlixelMesh {
   private int generation;
 
   private boolean destroyed;
+  // Set when the vertices (and tangents) were changed in place, so the next upload writes them again.
+  private boolean changed;
 
   /**
    * Creates a mesh from vertex and index data.
@@ -643,6 +645,13 @@ public class FlixelMesh {
       return false;
     }
     if (vertexBuffer != null && generation == deviceGeneration) {
+      if (changed) {
+        changed = false;
+        queue.writeBuffer(vertexBuffer, 0L, vertices, 0, vertices.length);
+        if (tangentBuffer != null) {
+          queue.writeBuffer(tangentBuffer, 0L, tangents, 0, tangents.length);
+        }
+      }
       return (tangents == null || tangentBuffer != null || uploadTangents(device, queue, descriptor))
           && (joints == null || jointBuffer != null || uploadSkin(device, queue, descriptor));
     }
@@ -664,8 +673,21 @@ public class FlixelMesh {
     queue.writeBuffer(vertexBuffer, 0L, vertices, 0, vertices.length);
     queue.writeBuffer(indexBuffer, 0L, indices, 0, indices.length);
     generation = deviceGeneration;
+    changed = false;
     return (tangents == null || uploadTangents(device, queue, descriptor))
         && (joints == null || uploadSkin(device, queue, descriptor));
+  }
+
+  /**
+   * Remembers that the vertices (and tangents) were changed in place, as a model does when it blends morph targets,
+   * so the next draw uploads them again into the same GPU buffers, and measures the bounds again.
+   */
+  void verticesChanged() {
+    changed = true;
+    bounds.clear();
+    for (int v = 0; v < vertices.length; v += FLOATS_PER_VERTEX) {
+      bounds.extend(vertices[v], vertices[v + 1], vertices[v + 2]);
+    }
   }
 
   // Uploads the joints and weights into two buffers of their own, next to the vertices.

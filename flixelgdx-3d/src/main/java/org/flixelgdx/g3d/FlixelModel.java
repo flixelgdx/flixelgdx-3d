@@ -122,6 +122,8 @@ public class FlixelModel extends FlixelObject3d {
   private static final long[] NO_OFFSETS = {};
   private static final int[] NO_FRAMES = {};
   private static final FlixelBox3[] NO_BOXES = {};
+  private static final FlixelMesh[][] NO_MORPHS = {};
+  private static final int[] PICKED = new int[FlixelMorphTargets.MAX_ACTIVE];
 
   /**
    * Plays the animation clips of the loaded model file on this model, like a sprite's {@code animation} plays its
@@ -154,6 +156,12 @@ public class FlixelModel extends FlixelObject3d {
   private long[] paletteOffsets = NO_OFFSETS;
   private int[] paletteFrames = NO_FRAMES;
   private FlixelBox3[] skinBounds = NO_BOXES;
+  // For every skinned node, the box each joint pulls (the file's, or this model's own when morph targets move them).
+  private float[][] jointBoxes = NO_PALETTES;
+  // For every node whose mesh has morph targets (null for the others): one blended copy of each primitive that has
+  // targets (null for those that do not), and the version of the node's weights they were last blended with.
+  private FlixelMesh[][] morphMeshes = NO_MORPHS;
+  private int[] morphVersions = NO_FRAMES;
 
   private boolean ownsData;
 
@@ -273,6 +281,9 @@ public class FlixelModel extends FlixelObject3d {
         continue;
       }
       FlixelModelNode node = all[i];
+      if (morphMeshes[i] != null) {
+        blendMorphs(shown, i);
+      }
       FlixelMatrix world = node.getWorldMatrix();
       boolean mirrored = node.isWorldMirrored();
       long joints = -1L;
@@ -290,7 +301,7 @@ public class FlixelModel extends FlixelObject3d {
       for (int p = first; p < end; p++) {
         FlixelMaterial part = partMaterials[p];
         if (part != null) {
-          renderer.submit(shown.getPrimitive(p), part, world, mirrored, FlixelRenderer3d.PLAIN_EXTRAS, line, receives,
+          renderer.submit(partMesh(shown, i, p), part, world, mirrored, FlixelRenderer3d.PLAIN_EXTRAS, line, receives,
               joints, bounds);
         }
       }
@@ -319,7 +330,7 @@ public class FlixelModel extends FlixelObject3d {
     int skin = shown.getNodeSkin(node);
     float[] palette = palettes[node];
     float[] inverseBinds = shown.getSkinInverseBinds(skin);
-    float[] boxes = shown.getNodeJointBoxes(node);
+    float[] boxes = jointBoxes[node];
     FlixelBox3 bounds = skinBounds[node].clear();
     FlixelMatrix joint = SCRATCH_JOINT;
     for (int j = 0, n = palette.length / 16; j < n; j++) {
@@ -339,6 +350,56 @@ public class FlixelModel extends FlixelObject3d {
     long offset = renderer.uploadJoints(palette, palette.length / 16);
     paletteOffsets[node] = offset;
     return offset;
+  }
+
+  /**
+   * Blends the morph targets of a node's primitives into the node's own copies of their vertices, when its weights
+   * changed since the last blend, and measures its joint boxes again for a skinned node.
+   */
+  private void blendMorphs(FlixelModelData shown, int node) {
+    FlixelModelNode owner = nodes[node];
+    int version = owner.getMorphVersion();
+    if (morphVersions[node] == version) {
+      return;
+    }
+    morphVersions[node] = version;
+    FlixelMesh[] copies = morphMeshes[node];
+    int first = shown.getMeshFirstPrimitive(shown.getNodeMesh(node));
+    float[] weights = owner.getMorphWeights();
+    for (int k = 0; k < copies.length; k++) {
+      FlixelMesh copy = copies[k];
+      FlixelMorphTargets targets = shown.getMorphTargets(first + k);
+      if (copy == null || targets == null) {
+        continue;
+      }
+      FlixelMesh base = shown.getPrimitive(first + k);
+      targets.apply(base.getVertices(), base.getTangents(), weights, 0, copy.getVertices(), copy.getTangents(),
+          PICKED);
+      copy.verticesChanged();
+    }
+    float[] boxes = jointBoxes[node];
+    if (boxes != null && boxes != shown.getNodeJointBoxes(node)) {
+      float[] inverseBinds = shown.getSkinInverseBinds(shown.getNodeSkin(node));
+      FlixelModelData.clearJointBoxes(boxes);
+      for (int k = 0; k < copies.length; k++) {
+        FlixelMesh part = copies[k] != null ? copies[k] : shown.getPrimitive(first + k);
+        if (part.isSkinned()) {
+          FlixelModelData.addJointBoxes(part.getVertices(), part.getJoints(), part.getWeights(), inverseBinds, boxes);
+        }
+      }
+    }
+  }
+
+  // Returns the mesh a primitive of a node is drawn with: the node's blended copy, or the file's shared mesh.
+  private FlixelMesh partMesh(FlixelModelData shown, int node, int primitive) {
+    FlixelMesh[] copies = morphMeshes[node];
+    if (copies != null) {
+      FlixelMesh copy = copies[primitive - shown.getMeshFirstPrimitive(shown.getNodeMesh(node))];
+      if (copy != null) {
+        return copy;
+      }
+    }
+    return shown.getPrimitive(primitive);
   }
 
   /**
@@ -410,7 +471,7 @@ public class FlixelModel extends FlixelObject3d {
         int first = shown.getMeshFirstPrimitive(meshIndex);
         int end = first + shown.getMeshPrimitiveCount(meshIndex);
         for (int p = first; p < end; p++) {
-          include(shown.getPrimitive(p).getBounds(), world, box);
+          include(partMesh(shown, i, p).getBounds(), world, box);
         }
       }
     } else if (mesh != null) {
@@ -462,8 +523,11 @@ public class FlixelModel extends FlixelObject3d {
       FlixelModelNode node = nodes[i];
       int first = shown.getMeshFirstPrimitive(meshIndex);
       int end = first + shown.getMeshPrimitiveCount(meshIndex);
+      if (morphMeshes[i] != null) {
+        blendMorphs(shown, i);
+      }
       for (int p = first; p < end; p++) {
-        if (raycastMesh(ray, shown.getPrimitive(p), node.getWorldMatrix(), node, limit, hit)) {
+        if (raycastMesh(ray, partMesh(shown, i, p), node.getWorldMatrix(), node, limit, hit)) {
           found = true;
           limit = hit.getDistance();
         }
@@ -593,9 +657,39 @@ public class FlixelModel extends FlixelObject3d {
       parts[p] = loaded.getPrimitiveMaterial(p);
     }
     partMaterials = parts;
+    prepareMorphs(loaded);
     preparePalettes(loaded);
     animation.attach(loaded);
     updateHitbox();
+  }
+
+  // Gives every node whose mesh has morph targets its own copy of the primitives that have them, to blend into.
+  @SuppressWarnings("jlint:hot-path-allocation")
+  private void prepareMorphs(FlixelModelData loaded) {
+    int count = loaded.getNodeCount();
+    morphMeshes = new FlixelMesh[count][];
+    morphVersions = new int[count];
+    for (int i = 0; i < count; i++) {
+      int meshIndex = loaded.getNodeMesh(i);
+      if (meshIndex < 0 || loaded.getMorphTargetCount(meshIndex) == 0) {
+        continue;
+      }
+      int first = loaded.getMeshFirstPrimitive(meshIndex);
+      FlixelMesh[] copies = new FlixelMesh[loaded.getMeshPrimitiveCount(meshIndex)];
+      for (int k = 0; k < copies.length; k++) {
+        FlixelMesh base = loaded.getPrimitive(first + k);
+        if (loaded.getMorphTargets(first + k) == null || base.getIndexCount() == 0) {
+          continue;
+        }
+        float[] tangents = base.getTangents();
+        // The indices, joints and weights never change, so the copy shares those arrays with the file's mesh.
+        copies[k] = new FlixelMesh(base.getVertices().clone(), base.getIndices(),
+            tangents != null ? tangents.clone() : null, base.getJoints(), base.getWeights());
+      }
+      morphMeshes[i] = copies;
+      // An impossible version, so the first draw blends the weights the file gives.
+      morphVersions[i] = nodes[i].getMorphVersion() - 1;
+    }
   }
 
   // Makes room for the joint matrices of every node that shows a skinned mesh with a skin a draw can bend.
@@ -606,6 +700,7 @@ public class FlixelModel extends FlixelObject3d {
     paletteOffsets = new long[count];
     paletteFrames = new int[count];
     skinBounds = new FlixelBox3[count];
+    jointBoxes = new float[count][];
     for (int i = 0; i < count; i++) {
       paletteFrames[i] = -1;
       int skin = loaded.getNodeSkin(i);
@@ -621,6 +716,9 @@ public class FlixelModel extends FlixelObject3d {
       }
       palettes[i] = new float[joints * 16];
       skinBounds[i] = new FlixelBox3();
+      float[] boxes = loaded.getNodeJointBoxes(i);
+      // Morph targets move the vertices each joint pulls, so a morphed node measures its own joint boxes.
+      jointBoxes[i] = morphMeshes[i] != null ? boxes.clone() : boxes;
     }
   }
 
@@ -636,6 +734,19 @@ public class FlixelModel extends FlixelObject3d {
 
   private void releaseData() {
     animation.detach();
+    for (FlixelMesh[] copies : morphMeshes) {
+      if (copies == null) {
+        continue;
+      }
+      for (FlixelMesh copy : copies) {
+        if (copy != null) {
+          copy.destroy();
+        }
+      }
+    }
+    morphMeshes = NO_MORPHS;
+    morphVersions = NO_FRAMES;
+    jointBoxes = NO_PALETTES;
     palettes = NO_PALETTES;
     paletteOffsets = NO_OFFSETS;
     paletteFrames = NO_FRAMES;

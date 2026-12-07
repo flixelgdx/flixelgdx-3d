@@ -168,6 +168,15 @@ public final class FlixelModelNode extends FlixelObject3d {
   }
 
   /**
+   * Returns the node's own array of morph target weights. It belongs to the node: read it, but do not change it.
+   *
+   * @return One weight per morph target.
+   */
+  float[] getMorphWeights() {
+    return morphWeights;
+  }
+
+  /**
    * Returns a number that changes every time a morph target weight of this node changes, so the model knows when to
    * move its vertices again.
    *

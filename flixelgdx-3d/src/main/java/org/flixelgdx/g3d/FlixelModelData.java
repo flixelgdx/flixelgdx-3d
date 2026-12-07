@@ -81,6 +81,7 @@ public final class FlixelModelData implements FlixelDestroyable {
 
   private final String path;
   private final FlixelMesh[] primitives;
+  private final FlixelMorphTargets[] primitiveTargets;
   private final int[] primitiveMaterials;
   private final String[] meshNames;
   private final int[] meshFirst;
@@ -158,12 +159,14 @@ public final class FlixelModelData implements FlixelDestroyable {
 
     int primitiveCount = gltf.primitives.length;
     primitives = new FlixelMesh[primitiveCount];
+    primitiveTargets = new FlixelMorphTargets[primitiveCount];
     primitiveMaterials = new int[primitiveCount];
     boolean needsDefault = false;
     for (int i = 0; i < primitiveCount; i++) {
       FlixelGltf.Primitive primitive = gltf.primitives[i];
       primitives[i] = new FlixelMesh(primitive.vertices(), primitive.indices(), primitive.tangents(),
           primitive.joints(), primitive.weights());
+      primitiveTargets[i] = primitive.targets();
       primitiveMaterials[i] = primitive.material();
       needsDefault |= primitive.material() < 0;
     }
@@ -797,6 +800,17 @@ public final class FlixelModelData implements FlixelDestroyable {
    */
   float @Nullable [] getNodeJointBoxes(int node) {
     return nodeJointBoxes[node];
+  }
+
+  /**
+   * Returns the morph targets of a primitive.
+   *
+   * @param primitive The primitive index.
+   * @return The targets, or {@code null} when the primitive has none.
+   */
+  @Nullable
+  FlixelMorphTargets getMorphTargets(int primitive) {
+    return primitiveTargets[primitive];
   }
 
   /**

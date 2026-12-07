@@ -62,8 +62,9 @@ import java.util.Arrays;
  * <p>Meshes have one set of texture coordinates, so every texture of a material is read with the coordinates (and
  * {@code KHR_texture_transform}) of its first texture, in the order base color, metallic-roughness, normal, occlusion,
  * emissive. A texture that asks for other coordinates or another transform logs a warning. Only the first four joint
- * influences of a vertex ({@code JOINTS_0} and {@code WEIGHTS_0}) are read. Morph targets and cameras are ignored but
- * do not stop the file from loading.
+ * influences of a vertex ({@code JOINTS_0} and {@code WEIGHTS_0}) are read. Morph targets ({@code POSITION},
+ * {@code NORMAL} and {@code TANGENT} deltas) and the default weights of meshes and nodes are read. Cameras are ignored
+ * but do not stop the file from loading.
  */
 @SuppressWarnings("jlint:hot-path-allocation")
 final class FlixelGltf {
@@ -676,6 +677,8 @@ final class FlixelGltf {
           + "are used.");
     }
 
+    FlixelMorphTargets targets = readTargets(primitive, vertexCount, normals >= 0, what);
+
     int[] indices;
     int indexAccessor = index(primitive, "indices", accessors.length, what);
     if (indexAccessor >= 0) {
@@ -693,7 +696,8 @@ final class FlixelGltf {
       FlixelGltf.Primitive flat = flatNormals(vertices, indices, material);
       return new FlixelGltf.Primitive(flat.vertices(), flat.indices(),
           normalMap ? FlixelMesh.computeTangents(flat.vertices(), flat.indices()) : null, material,
-          joints != null ? expand(joints, indices) : null, weights != null ? expand(weights, 4, indices) : null);
+          joints != null ? expand(joints, indices) : null, weights != null ? expand(weights, 4, indices) : null,
+          targets != null ? targets.expand(indices) : null);
     }
     float[] tangents = null;
     int tangentAccessor = index(attributes, "TANGENT", accessors.length, what);
@@ -706,7 +710,42 @@ final class FlixelGltf {
     } else if (normalMap) {
       tangents = FlixelMesh.computeTangents(vertices, indices);
     }
-    return new FlixelGltf.Primitive(vertices, indices, tangents, material, joints, weights);
+    return new FlixelGltf.Primitive(vertices, indices, tangents, material, joints, weights, targets);
+  }
+
+  // Reads the morph targets of a primitive: the POSITION, NORMAL and TANGENT deltas of each, or null for none.
+  private @Nullable FlixelMorphTargets readTargets(FlixelJsonValue primitive, int vertexCount, boolean hasNormals,
+      String what) {
+    FlixelJsonValue list = primitive.get("targets");
+    if (list == null || !list.isArray() || list.getSize() == 0) {
+      return null;
+    }
+    int count = list.getSize();
+    float[][] positions = new float[count][];
+    float[][] normals = new float[count][];
+    float[][] tangents = new float[count][];
+    for (int t = 0; t < count; t++) {
+      String targetWhat = what + " target " + t;
+      FlixelJsonValue target = object(list.get(t), targetWhat);
+      positions[t] = readDeltas(target, "POSITION", vertexCount, targetWhat);
+      // Without normals the primitive gets flat normals, which the specification says morph targets do not move.
+      normals[t] = hasNormals ? readDeltas(target, "NORMAL", vertexCount, targetWhat) : null;
+      tangents[t] = hasNormals ? readDeltas(target, "TANGENT", vertexCount, targetWhat) : null;
+    }
+    return new FlixelMorphTargets(positions, normals, tangents);
+  }
+
+  private float @Nullable [] readDeltas(FlixelJsonValue target, String name, int vertexCount, String what) {
+    int index = index(target, name, accessors.length, what);
+    if (index < 0) {
+      return null;
+    }
+    FlixelGltf.Accessor deltas = accessor(index);
+    expect(deltas, 3, what + " " + name);
+    sameCount(deltas, vertexCount, what + " " + name);
+    float[] out = new float[vertexCount * 3];
+    readInto(deltas, out, 3);
+    return out;
   }
 
   // Reads JOINTS_0: four unsigned 8-bit or 16-bit joint indices per vertex, kept as 16-bit values.
@@ -1494,15 +1533,15 @@ final class FlixelGltf {
   }
 
   /**
-   * One primitive, already in the extension's vertex layout, with its tangents or null, its material or -1, and its
-   * four joints and weights per vertex or null.
+   * One primitive, already in the extension's vertex layout, with its tangents or null, its material or -1, its four
+   * joints and weights per vertex or null, and its morph targets or null.
    */
   record Primitive(float[] vertices, int[] indices, float @Nullable [] tangents, int material,
-      short @Nullable [] joints, float @Nullable [] weights) {
+      short @Nullable [] joints, float @Nullable [] weights, @Nullable FlixelMorphTargets targets) {
 
-    /** Creates a primitive that is not skinned. */
+    /** Creates a primitive that is neither skinned nor morphed. */
     Primitive(float[] vertices, int[] indices, float @Nullable [] tangents, int material) {
-      this(vertices, indices, tangents, material, null, null);
+      this(vertices, indices, tangents, material, null, null, null);
     }
   }
 

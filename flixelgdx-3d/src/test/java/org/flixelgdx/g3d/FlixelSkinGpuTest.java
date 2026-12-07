@@ -275,6 +275,60 @@ class FlixelSkinGpuTest {
   }
 
   @Test
+  void morphedMeshesDrawAndCastShadowsWithoutValidationErrors() {
+    FlixelModel face = new FlixelModel().loadModel(TestGltf.file("models/face.gltf",
+        TestGltf.utf8(FlixelMorphTargetsTest.morphedTriangle(true, ""))));
+    face.setMaterial(FlixelMaterial.lit(FlixelColor.WHITE).setDoubleSided(true));
+    String json = TestGltf.skinnedStrip(true, "").replace("\"indices\":", "\"targets\":[{\"POSITION\":0,"
+        + "\"NORMAL\":1,\"TANGENT\":1}],\"indices\":");
+    FlixelModel both = new FlixelModel().loadModel(TestGltf.file("models/both.gltf", TestGltf.utf8(json)))
+        .setPosition(1f, 0f, 0f);
+    both.animation.play("Bend");
+    scene.add(face);
+    scene.add(both);
+    scene.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+    face.animation.play("Blink");
+    for (int frame = 0; frame < 4; frame++) {
+      both.findNode("body").setMorphWeight(0, frame * 0.25f);
+      scene.update(0.2f);
+      assertFrameIsValid();
+      assertEquals(2, renderer().getFrameDraws());
+      assertEquals(2, renderer().getShadowFrameDraws());
+    }
+    assertTrue(renderer().hasShadowPipeline(true, false, FlixelRenderer3d.CULL_BACK, false), "the morphed skin");
+  }
+
+  @Test
+  void theAnimatedMorphCubePlaysWithoutValidationErrors() {
+    String path = "AnimatedMorphCube/glTF/AnimatedMorphCube.gltf";
+    assumeTrue(Files.isRegularFile(MODELS.resolve(path)), "The sample models are not downloaded into test-models/.");
+    FlixelAssetManager savedAssets = Flixel.assets;
+    Flixel.assets = TestGltf.assets(MODELS);
+    try {
+      FlixelModel cube = new FlixelModel().loadModel(TestGltf.file(MODELS, path)).setScale(0.01f);
+      FlixelModelData data = cube.getModelData();
+      assertNotNull(data);
+      assertEquals(2, data.getMorphTargetCount(0));
+      scene.add(cube);
+      scene.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+      assertTrue(cube.animation.play(0));
+      float lastWeight = -1f;
+      boolean changed = false;
+      for (int frame = 0; frame < 12; frame++) {
+        scene.update(0.25f);
+        assertFrameIsValid();
+        assertEquals(1, renderer().getFrameDraws());
+        float weight = cube.getNode(0).getMorphWeight(0);
+        changed |= lastWeight >= 0f && weight != lastWeight;
+        lastWeight = weight;
+      }
+      assertTrue(changed, "the clip moves the weights");
+    } finally {
+      Flixel.assets = savedAssets;
+    }
+  }
+
+  @Test
   void theSkinnedSampleModelsPlayEveryClipWithoutValidationErrors() {
     String[] paths = { "CesiumMan/glTF-Binary/CesiumMan.glb", "Fox/glTF-Binary/Fox.glb" };
     assumeTrue(Files.isRegularFile(MODELS.resolve(paths[0])) && Files.isRegularFile(MODELS.resolve(paths[1])),
