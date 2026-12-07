@@ -195,4 +195,47 @@ class FlixelLightTest {
     assertEquals(-2f, headlight.getWorldPosition(out).z, EPSILON);
     assertEquals(-1f, headlight.getWorldDirection(out).z, EPSILON);
   }
+
+  @Test
+  void shadowsAreOffByDefaultWithTheDocumentedSettings() {
+    FlixelLight light = new FlixelLight();
+    assertFalse(light.isCastShadows());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_MAP_SIZE, light.getShadowMapSize());
+    assertEquals(2048, light.getShadowMapSize());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_BIAS, light.getShadowBias());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_SLOPE_BIAS, light.getShadowSlopeBias());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_DISTANCE, light.getShadowDistance());
+  }
+
+  @Test
+  void shadowSettingsChainAndAreKept() {
+    FlixelLight light = FlixelLight.spot(0f, 2f, 0f, 0f, -1f, 0f).setCastShadows(true).setShadowMapSize(512)
+        .setShadowBias(0f).setShadowSlopeBias(3.5f).setShadowDistance(12f);
+    assertTrue(light.isCastShadows());
+    assertEquals(512, light.getShadowMapSize());
+    assertEquals(0f, light.getShadowBias());
+    assertEquals(3.5f, light.getShadowSlopeBias());
+    assertEquals(12f, light.getShadowDistance());
+    light.setShadowMapSize(FlixelLight.MIN_SHADOW_MAP_SIZE).setShadowMapSize(FlixelLight.MAX_SHADOW_MAP_SIZE);
+    assertEquals(8192, light.getShadowMapSize());
+    assertFalse(light.setCastShadows(false).isCastShadows());
+  }
+
+  @Test
+  void invalidShadowSettingsAreRejectedAndLeaveTheOldValues() {
+    FlixelLight light = new FlixelLight();
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowMapSize(15));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowMapSize(8193));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowBias(-0.1f));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowBias(Float.NaN));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowSlopeBias(Float.POSITIVE_INFINITY));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowSlopeBias(-1f));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowDistance(0f));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowDistance(Float.POSITIVE_INFINITY));
+    assertThrows(IllegalArgumentException.class, () -> light.setShadowDistance(Float.NaN));
+    assertEquals(2048, light.getShadowMapSize());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_BIAS, light.getShadowBias());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_SLOPE_BIAS, light.getShadowSlopeBias());
+    assertEquals(FlixelLight.DEFAULT_SHADOW_DISTANCE, light.getShadowDistance());
+  }
 }

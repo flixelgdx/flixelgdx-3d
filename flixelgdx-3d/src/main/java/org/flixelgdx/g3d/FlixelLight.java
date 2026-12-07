@@ -76,6 +76,27 @@ import java.util.Objects;
  * light, and the light still has to be added to the scene with {@link FlixelScene3d#addLight(FlixelLight)}. The light
  * reads the object's world matrix when the scene is drawn, so it follows the object without any extra code.
  *
+ * <h2>Shadows</h2>
+ *
+ * <p>{@link #setCastShadows(boolean)} lets a light cast real-time shadows: objects between the light and a surface
+ * keep that light's direct light off it (the ambient light still reaches it). Directional lights and spot lights can
+ * cast shadows; point lights cannot yet. A scene draws the shadows of one light: the first enabled directional light
+ * that casts shadows, in the order the lights were added, or, when there is none, the first enabled spot light that
+ * does (it must also be among the lights the scene sends that frame).
+ *
+ * <pre>{@code
+ * FlixelLight sun = scene.addLight(FlixelLight.directional(-0.4f, -1f, -0.6f).setCastShadows(true));
+ * }</pre>
+ *
+ * <p>The scene first draws how far every object is from the light into a picture called a shadow map
+ * ({@link #setShadowMapSize(int)} pixels on each side), then, while it draws the scene, checks for each pixel
+ * whether something nearer to the light covers it. A directional light's map covers the part of the camera's view up
+ * to {@link #setShadowDistance(float)} meters away; a spot light's map covers its cone. A surface can wrongly shadow
+ * itself in a fine striped pattern ("shadow acne") because the map has a limited number of pixels; the two bias
+ * settings move the tested point toward the light to hide it: {@link #setShadowBias(float)} by a fixed distance in
+ * meters, and {@link #setShadowSlopeBias(float)} by a number of shadow map pixels that grows as the surface turns away
+ * from the light. Too much bias makes shadows start a little away from the objects that cast them.
+ *
  * <h2>Limits</h2>
  *
  * <p>A scene sends up to {@value FlixelWgsl3d#MAX_LIGHTS} enabled lights to its shaders. When it has more, it picks
@@ -86,6 +107,24 @@ public class FlixelLight {
 
   /** The outer cone angle a new spot light gets, in degrees (45, glTF's default). */
   public static final float DEFAULT_OUTER_CONE = 45f;
+
+  /** The number of pixels on each side of a new light's shadow map. */
+  public static final int DEFAULT_SHADOW_MAP_SIZE = 2048;
+
+  /** The smallest shadow map size, in pixels on each side. */
+  public static final int MIN_SHADOW_MAP_SIZE = 16;
+
+  /** The largest shadow map size, in pixels on each side: the largest texture every WebGPU device can create. */
+  public static final int MAX_SHADOW_MAP_SIZE = 8192;
+
+  /** The distance a new light moves a tested point toward itself to hide shadow acne, in meters. */
+  public static final float DEFAULT_SHADOW_BIAS = 0.02f;
+
+  /** The number of shadow map pixels a new light adds to its bias per unit of surface slope. */
+  public static final float DEFAULT_SHADOW_SLOPE_BIAS = 2f;
+
+  /** How far from the camera a new directional light draws shadows, in meters. */
+  public static final float DEFAULT_SHADOW_DISTANCE = 30f;
 
   private static final float DEGREES_TO_RADIANS = (float) (Math.PI / 180.0);
   private static final float MAX_CONE_RAD = (float) (Math.PI / 2.0);
@@ -108,8 +147,13 @@ public class FlixelLight {
   private float range;
   private float innerCone;
   private float outerCone = DEFAULT_OUTER_CONE * DEGREES_TO_RADIANS;
+  private int shadowMapSize = DEFAULT_SHADOW_MAP_SIZE;
+  private float shadowBias = DEFAULT_SHADOW_BIAS;
+  private float shadowSlopeBias = DEFAULT_SHADOW_SLOPE_BIAS;
+  private float shadowDistance = DEFAULT_SHADOW_DISTANCE;
 
   private boolean enabled = true;
+  private boolean castShadows;
 
   /** Creates a white directional light of full intensity that shines straight down, like the sun at noon. */
   public FlixelLight() {
@@ -514,6 +558,82 @@ public class FlixelLight {
   }
 
   /**
+   * Sets how many pixels the shadow map has on each side. More pixels give sharper shadows and cost more memory and
+   * drawing time: a map of 2048 by 2048 pixels takes 16 MB of GPU memory, one of 1024 by 1024 takes 4 MB.
+   *
+   * @param size The size in pixels, from {@value #MIN_SHADOW_MAP_SIZE} to {@value #MAX_SHADOW_MAP_SIZE}.
+   *     {@value #DEFAULT_SHADOW_MAP_SIZE} by default.
+   * @return This light, for chaining.
+   * @throws IllegalArgumentException If {@code size} is outside that range.
+   */
+  public @NotNull FlixelLight setShadowMapSize(int size) {
+    if (size < MIN_SHADOW_MAP_SIZE || size > MAX_SHADOW_MAP_SIZE) {
+      throw new IllegalArgumentException("A shadow map size must be from " + MIN_SHADOW_MAP_SIZE + " to "
+          + MAX_SHADOW_MAP_SIZE + " pixels, not " + size + ".");
+    }
+    shadowMapSize = size;
+    return this;
+  }
+
+  /**
+   * Sets how far a point is moved toward the light before the shadow map is checked, which hides shadow acne on
+   * surfaces facing the light.
+   *
+   * @param meters The distance in meters, 0 or more. {@value #DEFAULT_SHADOW_BIAS} by default.
+   * @return This light, for chaining.
+   * @throws IllegalArgumentException If {@code meters} is negative, infinite or not a number.
+   */
+  public @NotNull FlixelLight setShadowBias(float meters) {
+    shadowBias = requireBias(meters, "bias");
+    return this;
+  }
+
+  /**
+   * Sets how much farther a point is moved toward the light on surfaces that turn away from it, where shadow acne is
+   * worst.
+   *
+   * <p>The extra distance is this number of shadow map pixels (measured in meters at the point) times the tangent of
+   * the angle between the surface and the light, which is 0 for a surface facing the light and grows as it turns away
+   * (it stops growing at 10, about 84 degrees).
+   *
+   * @param texels The number of shadow map pixels per unit of slope, 0 or more. {@value #DEFAULT_SHADOW_SLOPE_BIAS}
+   *     by default.
+   * @return This light, for chaining.
+   * @throws IllegalArgumentException If {@code texels} is negative, infinite or not a number.
+   */
+  public @NotNull FlixelLight setShadowSlopeBias(float texels) {
+    shadowSlopeBias = requireBias(texels, "slope bias");
+    return this;
+  }
+
+  /**
+   * Sets how far shadows reach.
+   *
+   * <p>For a directional light it is how far from the camera shadows are drawn: the shadow map covers the part of the
+   * camera's view up to this distance, so a smaller distance spreads the same pixels over less ground and gives
+   * sharper shadows. For a spot light without a range ({@link #setRange(float)}) it is how far from the light its
+   * shadows reach; with a range, the range is used.
+   *
+   * @param meters The distance in meters, more than 0. {@value #DEFAULT_SHADOW_DISTANCE} by default.
+   * @return This light, for chaining.
+   * @throws IllegalArgumentException If {@code meters} is not more than 0, infinite or not a number.
+   */
+  public @NotNull FlixelLight setShadowDistance(float meters) {
+    if (!(meters > 0f) || Float.isInfinite(meters)) {
+      throw new IllegalArgumentException("A shadow distance must be more than 0, not " + meters + ".");
+    }
+    shadowDistance = meters;
+    return this;
+  }
+
+  private static float requireBias(float value, String name) {
+    if (!(value >= 0f) || Float.isInfinite(value)) {
+      throw new IllegalArgumentException("A shadow " + name + " must be 0 or more, not " + value + ".");
+    }
+    return value;
+  }
+
+  /**
    * Makes the light follow a 3D object: its position and direction then count in the object's own space.
    *
    * <p>The light reads the object's world matrix whenever it is needed, so moving, turning or scaling the object (or
@@ -619,6 +739,46 @@ public class FlixelLight {
   public @NotNull FlixelLight setEnabled(boolean enabled) {
     this.enabled = enabled;
     return this;
+  }
+
+  /**
+   * Returns whether this light casts shadows. A point light never does, even when this returns {@code true}.
+   *
+   * @return {@code true} when shadows were turned on with {@link #setCastShadows(boolean)}.
+   */
+  public boolean isCastShadows() {
+    return castShadows;
+  }
+
+  /**
+   * Sets whether this light casts real-time shadows (see the class description).
+   *
+   * <p>Only directional and spot lights cast shadows; a point light ignores this setting. A scene draws the shadows
+   * of one light at a time, so when several lights cast shadows, the first enabled directional light wins, then the
+   * first enabled spot light.
+   *
+   * @param castShadows {@code true} to cast shadows. {@code false} by default.
+   * @return This light, for chaining.
+   */
+  public @NotNull FlixelLight setCastShadows(boolean castShadows) {
+    this.castShadows = castShadows;
+    return this;
+  }
+
+  public int getShadowMapSize() {
+    return shadowMapSize;
+  }
+
+  public float getShadowBias() {
+    return shadowBias;
+  }
+
+  public float getShadowSlopeBias() {
+    return shadowSlopeBias;
+  }
+
+  public float getShadowDistance() {
+    return shadowDistance;
   }
 
   /** The kinds of light, matching glTF's punctual lights. Code that switches on this enum should have a default case. */

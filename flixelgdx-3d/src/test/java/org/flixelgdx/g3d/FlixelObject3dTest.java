@@ -411,4 +411,20 @@ class FlixelObject3dTest {
     child.setScale(1f);
     assertTrue(child.isWorldMirrored());
   }
+
+  @Test
+  void objectsCastAndReceiveShadowsByDefaultAndCanOptOut() {
+    FlixelObject3d object = new FlixelObject3d();
+    assertTrue(object.isCastShadows());
+    assertTrue(object.isReceiveShadows());
+    assertSame(object, object.setCastShadows(false).setReceiveShadows(false));
+    assertFalse(object.isCastShadows());
+    assertFalse(object.isReceiveShadows());
+    FlixelModel model = new FlixelModel().setCastShadows(false).setReceiveShadows(true);
+    assertFalse(model.isCastShadows());
+    assertTrue(model.isReceiveShadows());
+    FlixelSprite3d sprite = new FlixelSprite3d().setReceiveShadows(false).setCastShadows(true);
+    assertTrue(sprite.isCastShadows());
+    assertFalse(sprite.isReceiveShadows());
+  }
 }

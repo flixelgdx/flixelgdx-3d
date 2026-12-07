@@ -267,6 +267,8 @@ public class FlixelObject3d extends FlixelBasic3d {
   private boolean worldDirty = true;
   private boolean worldMirrored;
   private boolean anglesStale;
+  private boolean castShadows = true;
+  private boolean receiveShadows = true;
 
   /** Creates an object at the origin with no rotation and a scale of 1. */
   public FlixelObject3d() {
@@ -1783,6 +1785,50 @@ public class FlixelObject3d extends FlixelBasic3d {
 
   public int getWasTouching() {
     return wasTouching;
+  }
+
+  /**
+   * Returns whether this object casts shadows when a light of its scene casts shadows.
+   *
+   * @return {@code true} (the default) when the object is drawn into the shadow map.
+   */
+  public boolean isCastShadows() {
+    return castShadows;
+  }
+
+  /**
+   * Sets whether this object casts shadows when a light of its scene casts shadows
+   * ({@link FlixelLight#setCastShadows(boolean)}). Turn it off for objects that should never darken others, such as
+   * a glowing effect, or to save drawing time on small objects whose shadows nobody would notice.
+   *
+   * @param castShadows {@code false} to keep the object out of the shadow map.
+   * @return This object, for chaining.
+   */
+  public @NotNull FlixelObject3d setCastShadows(boolean castShadows) {
+    this.castShadows = castShadows;
+    return this;
+  }
+
+  /**
+   * Returns whether shadows fall on this object.
+   *
+   * @return {@code true} (the default) when the object's lit, toon or physically based materials are shadowed.
+   */
+  public boolean isReceiveShadows() {
+    return receiveShadows;
+  }
+
+  /**
+   * Sets whether shadows fall on this object. When it is off, the object's surfaces get the shadow-casting light's
+   * full light even where something blocks it, which suits objects that sit on top of everything, such as a
+   * pickup marker.
+   *
+   * @param receiveShadows {@code false} to keep shadows off the object.
+   * @return This object, for chaining.
+   */
+  public @NotNull FlixelObject3d setReceiveShadows(boolean receiveShadows) {
+    this.receiveShadows = receiveShadows;
+    return this;
   }
 
   public @Nullable FlixelObject3d getParent() {

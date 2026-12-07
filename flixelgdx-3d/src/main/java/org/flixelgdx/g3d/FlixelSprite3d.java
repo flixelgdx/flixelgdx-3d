@@ -878,6 +878,18 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
     return this;
   }
 
+  @Override
+  public @NotNull FlixelSprite3d setCastShadows(boolean castShadows) {
+    super.setCastShadows(castShadows);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelSprite3d setReceiveShadows(boolean receiveShadows) {
+    super.setReceiveShadows(receiveShadows);
+    return this;
+  }
+
   /**
    * Chooses whether the scene's ambient color and lights shade the sprite.
    *

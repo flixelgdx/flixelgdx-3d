@@ -741,6 +741,18 @@ public class FlixelModel extends FlixelObject3d {
     return this;
   }
 
+  @Override
+  public @NotNull FlixelModel setCastShadows(boolean castShadows) {
+    super.setCastShadows(castShadows);
+    return this;
+  }
+
+  @Override
+  public @NotNull FlixelModel setReceiveShadows(boolean receiveShadows) {
+    super.setReceiveShadows(receiveShadows);
+    return this;
+  }
+
   /**
    * Returns the number of meshes the model draws.
    *
