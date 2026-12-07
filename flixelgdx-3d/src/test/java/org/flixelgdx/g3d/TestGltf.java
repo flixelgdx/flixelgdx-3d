@@ -316,4 +316,63 @@ final class TestGltf {
     Flixel.log = logger;
     return saved;
   }
+
+  /**
+   * Collects the binary data of a test file: every part becomes its own buffer view and accessor, in the order it is
+   * added, and the whole buffer is written as a base64 URI.
+   */
+  static final class Data {
+
+    private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    private final StringBuilder views = new StringBuilder();
+    private final StringBuilder accessors = new StringBuilder();
+    private int count;
+
+    /** Adds float values as an accessor and returns its index. */
+    int floats(String type, float... values) {
+      return add(TestGltf.floats(values), 5126, values.length / components(type), type, false);
+    }
+
+    /** Adds raw component data as an accessor and returns its index. */
+    int add(byte[] data, int componentType, int elements, String type, boolean normalized) {
+      int offset = bytes.size();
+      bytes.writeBytes(pad(data, (byte) 0));
+      if (count > 0) {
+        views.append(',');
+        accessors.append(',');
+      }
+      views.append("{\"buffer\":0,\"byteOffset\":").append(offset).append(",\"byteLength\":").append(data.length)
+          .append('}');
+      accessors.append("{\"bufferView\":").append(count).append(",\"componentType\":").append(componentType)
+          .append(",\"count\":").append(elements).append(",\"type\":\"").append(type).append('"')
+          .append(normalized ? ",\"normalized\":true" : "").append('}');
+      return count++;
+    }
+
+    /**
+     * Builds the whole file.
+     *
+     * @param nodes The content of the nodes array; the scene shows node 0.
+     * @param meshes The content of the meshes array.
+     * @param extra Extra top-level members, starting with a comma, or an empty string.
+     * @return The JSON text.
+     */
+    String json(String nodes, String meshes, String extra) {
+      byte[] data = bytes.toByteArray();
+      return """
+          {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[%s],"meshes":[%s],
+           "buffers":[{"uri":"%s","byteLength":%d}],"bufferViews":[%s],"accessors":[%s]%s}
+          """.formatted(nodes, meshes, base64(data), data.length, views, accessors, extra);
+    }
+
+    private static int components(String type) {
+      return switch (type) {
+        case "SCALAR" -> 1;
+        case "VEC2" -> 2;
+        case "VEC3" -> 3;
+        case "VEC4" -> 4;
+        default -> 16;
+      };
+    }
+  }
 }

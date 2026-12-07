@@ -65,8 +65,8 @@ import java.util.Objects;
  *
  * <h2>Indices</h2>
  *
- * <p>Meshes, materials and nodes keep the order and indices they have in the file, so tools and later features (such
- * as animations, which refer to nodes by index) can find them. Each glTF mesh is made of one or more
+ * <p>Meshes, materials, nodes and animation clips keep the order and indices they have in the file, so tools can find
+ * them, and clips (which refer to nodes by index) move the right nodes. Each glTF mesh is made of one or more
  * <em>primitives</em>, which are the pieces drawn with one material each; every primitive becomes one
  * {@link FlixelMesh}.
  */
@@ -84,6 +84,7 @@ public final class FlixelModelData implements FlixelDestroyable {
   private final String[] meshNames;
   private final int[] meshFirst;
   private final int[] meshCounts;
+  private final int[] meshTargets;
   private final FlixelMaterial[] materials;
   private final String[] materialNames;
   @Nullable
@@ -94,6 +95,8 @@ public final class FlixelModelData implements FlixelDestroyable {
   private final int[] nodeSkins;
   private final float[] nodeTransforms;
   private final int[] roots;
+  private final FlixelModelClip[] clips;
+  private final String[] clipNames;
   private final FlixelTexture[] ownedTextures;
   private final FlixelGraphic[] graphics;
   private final boolean[] nodeInScene;
@@ -162,10 +165,17 @@ public final class FlixelModelData implements FlixelDestroyable {
     meshNames = new String[meshCount];
     meshFirst = new int[meshCount];
     meshCounts = new int[meshCount];
+    meshTargets = new int[meshCount];
     for (int i = 0; i < meshCount; i++) {
       meshNames[i] = gltf.meshes[i].name();
       meshFirst[i] = gltf.meshes[i].first();
       meshCounts[i] = gltf.meshes[i].count();
+      meshTargets[i] = gltf.meshes[i].targets();
+    }
+    clips = gltf.clips;
+    clipNames = new String[clips.length];
+    for (int i = 0; i < clips.length; i++) {
+      clipNames[i] = clips[i].getName();
     }
 
     int nodeCount = gltf.nodes.length;
@@ -261,6 +271,16 @@ public final class FlixelModelData implements FlixelDestroyable {
    */
   public int findNode(@NotNull String name) {
     return find(nodeNames, name);
+  }
+
+  /**
+   * Returns the index of the first animation clip with the given name.
+   *
+   * @param name The name of the animation in the file.
+   * @return The clip index, or -1 when no clip has that name.
+   */
+  public int findClip(@NotNull String name) {
+    return find(clipNames, name);
   }
 
   /**
@@ -545,6 +565,37 @@ public final class FlixelModelData implements FlixelDestroyable {
    */
   public int getNodeSkin(int node) {
     return nodeSkins[node];
+  }
+
+  /**
+   * Returns the number of morph targets of a mesh: the other shapes its vertices can lean toward, such as a smile on a
+   * face. Every primitive of the mesh has the same number.
+   *
+   * @param mesh The mesh index.
+   * @return The morph target count, 0 when the mesh has none.
+   */
+  public int getMorphTargetCount(int mesh) {
+    return meshTargets[mesh];
+  }
+
+  /**
+   * Returns the number of animation clips in the file.
+   *
+   * @return The clip count.
+   */
+  public int getClipCount() {
+    return clips.length;
+  }
+
+  /**
+   * Returns an animation clip of the file. Clips are shared by every model showing this file and never change; each
+   * model plays them at its own time with its animation controller.
+   *
+   * @param clip The clip index, from 0 to {@link #getClipCount()} minus 1.
+   * @return The clip.
+   */
+  public @NotNull FlixelModelClip getClip(int clip) {
+    return clips[clip];
   }
 
   /**

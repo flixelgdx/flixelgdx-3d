@@ -53,13 +53,15 @@ import java.util.Arrays;
  * {@code TEXCOORD_n} and {@code TANGENT} attributes, indices, materials (base color, metallic, roughness, emissive
  * with {@code KHR_materials_emissive_strength}, alpha mode, double-sided, and the base color, metallic-roughness,
  * normal, occlusion and emissive textures with their scale and strength), textures with their samplers, images, nodes
- * and the default scene. A primitive whose material has a normal map but no {@code TANGENT} attribute gets tangents
+ * the default scene, and animations (channels and samplers with {@code STEP}, {@code LINEAR} and {@code CUBICSPLINE}
+ * interpolation, moving, turning and scaling nodes or setting morph target weights), which become
+ * {@link FlixelModelClip}s. A primitive whose material has a normal map but no {@code TANGENT} attribute gets tangents
  * computed with {@link FlixelMesh#computeTangents(float[], int[])}, as the specification asks.
  *
  * <p>Meshes have one set of texture coordinates, so every texture of a material is read with the coordinates (and
  * {@code KHR_texture_transform}) of its first texture, in the order base color, metallic-roughness, normal, occlusion,
- * emissive. A texture that asks for other coordinates or another transform logs a warning. Skins, animations,
- * morph targets and cameras are ignored but do not stop the file from loading.
+ * emissive. A texture that asks for other coordinates or another transform logs a warning. Skins, morph targets and
+ * cameras are ignored but do not stop the file from loading.
  */
 @SuppressWarnings("jlint:hot-path-allocation")
 final class FlixelGltf {
@@ -99,6 +101,7 @@ final class FlixelGltf {
   final FlixelGltf.Texture[] textures;
   final FlixelGltf.Image[] images;
   final FlixelGltf.Node[] nodes;
+  final FlixelModelClip[] clips;
   final int[] roots;
 
   private final String folder;
@@ -188,6 +191,7 @@ final class FlixelGltf {
     meshes = meshData.meshes;
     primitives = meshData.primitives;
     nodes = readNodes();
+    clips = readAnimations();
     roots = readScene();
   }
 
@@ -588,7 +592,8 @@ final class FlixelGltf {
         primOut[at++] = readPrimitive(object(prims.get(p), "mesh " + i + " primitive " + p), "mesh " + i
             + " primitive " + p);
       }
-      meshOut[i] = new FlixelGltf.Mesh(mesh.getString("name", null), first, prims.getSize());
+      meshOut[i] = new FlixelGltf.Mesh(mesh.getString("name", null), first, prims.getSize(),
+          targetCount(prims, "mesh " + i));
     }
     return new MeshList(meshOut, primOut);
   }
@@ -845,6 +850,135 @@ final class FlixelGltf {
     trs[7] = sx;
     trs[8] = sy;
     trs[9] = sz;
+  }
+
+  // Returns the number of morph targets of a mesh's primitives, which must be the same for all of them.
+  private int targetCount(FlixelJsonValue prims, String what) {
+    int count = -1;
+    for (int p = 0; p < prims.getSize(); p++) {
+      FlixelJsonValue targets = prims.get(p).get("targets");
+      int n = targets != null && targets.isArray() ? targets.getSize() : 0;
+      if (count >= 0 && n != count) {
+        throw fail(what + " has primitives with different numbers of morph targets, which glTF does not allow.");
+      }
+      count = n;
+    }
+    return Math.max(count, 0);
+  }
+
+  private FlixelModelClip[] readAnimations() {
+    int count = count("animations");
+    FlixelModelClip[] out = new FlixelModelClip[count];
+    FlixelJsonValue list = root.get("animations");
+    for (int i = 0; i < count; i++) {
+      String what = "animation " + i;
+      FlixelJsonValue animation = object(list.get(i), what);
+      FlixelJsonValue samplers = animation.get("samplers");
+      FlixelJsonValue channels = animation.get("channels");
+      int samplerCount = samplers != null && samplers.isArray() ? samplers.getSize() : 0;
+      int channelCount = channels != null && channels.isArray() ? channels.getSize() : 0;
+      int[] nodeOf = new int[channelCount];
+      int[] pathOf = new int[channelCount];
+      int[] interpolationOf = new int[channelCount];
+      int[] componentsOf = new int[channelCount];
+      float[][] inputOf = new float[channelCount][];
+      float[][] outputOf = new float[channelCount][];
+      // Samplers may be shared by channels, so each one is read once.
+      float[][] inputs = new float[samplerCount][];
+      float[][] outputs = new float[samplerCount][];
+      int kept = 0;
+      for (int c = 0; c < channelCount; c++) {
+        String channelWhat = what + " channel " + c;
+        FlixelJsonValue channel = object(channels.get(c), channelWhat);
+        int sampler = index(channel, "sampler", samplerCount, channelWhat);
+        if (sampler < 0) {
+          throw fail(channelWhat + " has no sampler.");
+        }
+        FlixelJsonValue target = object(channel.get("target"), channelWhat + " target");
+        int node = index(target, "node", nodes.length, channelWhat + " target");
+        String pathName = target.getString("path", "");
+        int path = switch (pathName) {
+          case "translation" -> FlixelModelClip.PATH_TRANSLATION;
+          case "rotation" -> FlixelModelClip.PATH_ROTATION;
+          case "scale" -> FlixelModelClip.PATH_SCALE;
+          case "weights" -> FlixelModelClip.PATH_WEIGHTS;
+          default -> -1;
+        };
+        if (node < 0) {
+          // The specification allows channels without a node; extensions may aim them somewhere else.
+          continue;
+        }
+        if (path < 0) {
+          warn(channelWhat + " animates '" + pathName + "', which is not supported, so it is skipped.");
+          continue;
+        }
+        String samplerWhat = what + " sampler " + sampler;
+        FlixelJsonValue samplerValue = object(samplers.get(sampler), samplerWhat);
+        String interpolationName = samplerValue.getString("interpolation", "LINEAR");
+        int interpolation = switch (interpolationName) {
+          case "STEP" -> FlixelModelClip.STEP;
+          case "LINEAR" -> FlixelModelClip.LINEAR;
+          case "CUBICSPLINE" -> FlixelModelClip.CUBIC_SPLINE;
+          default -> throw fail(samplerWhat + " has an unknown interpolation '" + interpolationName + "'.");
+        };
+        if (inputs[sampler] == null) {
+          inputs[sampler] = readKeyTimes(samplerValue, samplerWhat);
+          int outputAccessor = index(samplerValue, "output", accessors.length, samplerWhat);
+          if (outputAccessor < 0) {
+            throw fail(samplerWhat + " has no output.");
+          }
+          FlixelGltf.Accessor output = accessor(outputAccessor);
+          float[] values = new float[output.count * output.components];
+          readInto(output, values, output.components);
+          outputs[sampler] = values;
+        }
+        int components = switch (path) {
+          case FlixelModelClip.PATH_ROTATION -> 4;
+          case FlixelModelClip.PATH_WEIGHTS -> nodes[node].mesh() >= 0 ? meshes[nodes[node].mesh()].targets() : 0;
+          default -> 3;
+        };
+        if (components == 0) {
+          warn(channelWhat + " animates morph target weights, but node " + node + " has no morph targets, so it is "
+              + "skipped.");
+          continue;
+        }
+        int keys = inputs[sampler].length;
+        int expected = keys * components * (interpolation == FlixelModelClip.CUBIC_SPLINE ? 3 : 1);
+        if (outputs[sampler].length != expected) {
+          throw fail(samplerWhat + " has " + outputs[sampler].length + " output values, but " + keys + " keys of "
+              + pathName + " need " + expected + ".");
+        }
+        nodeOf[kept] = node;
+        pathOf[kept] = path;
+        interpolationOf[kept] = interpolation;
+        componentsOf[kept] = components;
+        inputOf[kept] = inputs[sampler];
+        outputOf[kept] = outputs[sampler];
+        kept++;
+      }
+      out[i] = new FlixelModelClip(animation.getString("name", null), i, Arrays.copyOf(nodeOf, kept),
+          Arrays.copyOf(pathOf, kept), Arrays.copyOf(interpolationOf, kept), Arrays.copyOf(componentsOf, kept),
+          Arrays.copyOf(inputOf, kept), Arrays.copyOf(outputOf, kept));
+    }
+    return out;
+  }
+
+  // Reads the key times of an animation sampler: one float per key, never decreasing.
+  private float[] readKeyTimes(FlixelJsonValue sampler, String what) {
+    int inputAccessor = index(sampler, "input", accessors.length, what);
+    if (inputAccessor < 0) {
+      throw fail(what + " has no input.");
+    }
+    FlixelGltf.Accessor input = accessor(inputAccessor);
+    expect(input, 1, what + " input");
+    float[] times = new float[input.count];
+    readInto(input, times, 1);
+    for (int k = 0; k < times.length; k++) {
+      if (Float.isNaN(times[k]) || Float.isInfinite(times[k]) || k > 0 && times[k] < times[k - 1]) {
+        throw fail(what + " has key times that are not finite and increasing.");
+      }
+    }
+    return times;
   }
 
   private int[] readScene() {
@@ -1203,8 +1337,11 @@ final class FlixelGltf {
   record Accessor(byte[] data, int offset, int stride, int type, int components, boolean normalized, int count) {
   }
 
-  /** A glTF mesh: a name and the range of its primitives in {@link FlixelGltf#primitives}. */
-  record Mesh(@Nullable String name, int first, int count) {
+  /**
+   * A glTF mesh: a name, the range of its primitives in {@link FlixelGltf#primitives}, and the number of morph targets
+   * each of them has.
+   */
+  record Mesh(@Nullable String name, int first, int count, int targets) {
   }
 
   /** One primitive, already in the extension's vertex layout, with its tangents or null and its material or -1. */
