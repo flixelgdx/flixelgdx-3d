@@ -86,7 +86,16 @@ class FlixelWgsl3dTest {
       assertEquals("texture_2d fragment",
           p.getProperty("framework.binding." + (FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i)));
     }
+    assertEquals("texture_depth_2d fragment",
+        p.getProperty("framework.binding." + FlixelWgsl3d.SHADOW_MAP_BINDING));
+    assertEquals("sampler_comparison fragment",
+        p.getProperty("framework.binding." + FlixelWgsl3d.SHADOW_SAMPLER_BINDING));
+    assertEquals(FlixelWgsl3d.FRAMEWORK_BINDINGS - 1, FlixelWgsl3d.SHADOW_SAMPLER_BINDING);
     assertEquals(null, p.getProperty("framework.binding." + FlixelWgsl3d.FRAMEWORK_BINDINGS));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@group(0) @binding(" + FlixelWgsl3d.SHADOW_MAP_BINDING
+        + ") var flixelShadowMap: texture_depth_2d;"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@group(0) @binding(" + FlixelWgsl3d.SHADOW_SAMPLER_BINDING
+        + ") var flixelShadowSampler: sampler_comparison;"));
     String[] names = { "flixelMetallicRoughnessTexture", "flixelNormalTexture", "flixelOcclusionTexture",
         "flixelEmissiveTexture" };
     for (int i = 0; i < names.length; i++) {
@@ -260,13 +269,15 @@ class FlixelWgsl3dTest {
   }
 
   @Test
-  void theFrameEndsWithTheTargetSizeAndTheObjectWithTheOutlineSize() {
+  void theShadowsFollowTheTargetSizeAndTheReceiveFlagFollowsTheOutlineSize() {
     FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
     assertEquals(FlixelWgsl3d.RESOLUTION_OFFSET, frame.getOffset(frame.find("resolution")));
-    assertEquals(FlixelWgsl3d.FRAME_SIZE, FlixelWgsl3d.RESOLUTION_OFFSET + 16);
+    assertEquals(FlixelWgsl3d.SHADOW_OFFSET, FlixelWgsl3d.RESOLUTION_OFFSET + 16);
     FlixelWgslLayout object = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dObject");
     assertEquals(FlixelWgsl3d.OUTLINE_OFFSET, object.getOffset(object.find("outline")));
-    assertEquals(FlixelWgsl3d.OBJECT_SIZE, FlixelWgsl3d.OUTLINE_OFFSET + 16);
+    assertEquals(FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET, object.getOffset(object.find("receiveShadows")));
+    assertEquals(FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET, FlixelWgsl3d.OUTLINE_OFFSET + 16);
+    assertEquals(FlixelWgsl3d.OBJECT_SIZE, FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET + 16);
     String outline = FlixelShader3d.outline().getSource();
     assertTrue(outline.contains("flixelObject.outline.x"));
     assertTrue(outline.contains("flixelObject.outline.y"));
@@ -302,7 +313,7 @@ class FlixelWgsl3dTest {
   void theColorLevelsCloseTheFrameAndTheEntryPointDithersWhatFsMainReturns() {
     FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
     assertEquals(FlixelWgsl3d.COLOR_LEVELS_OFFSET, frame.getOffset(frame.find("colorLevels")));
-    assertEquals(FlixelWgsl3d.FRAME_SIZE, FlixelWgsl3d.COLOR_LEVELS_OFFSET + 4);
+    assertEquals(FlixelWgsl3d.SHADOW_OFFSET, FlixelWgsl3d.COLOR_LEVELS_OFFSET + 4);
     assertTrue(
         FlixelWgsl3d.PREAMBLE.contains("const FLIXEL3D_RETRO_DITHER: u32 = " + FlixelWgsl3d.RETRO_DITHER + "u;"));
     assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_dither(color: vec4f, fragCoord: vec4f) -> vec4f"));
@@ -335,5 +346,45 @@ class FlixelWgsl3dTest {
         """);
     assertTrue(custom.contains("flixel3d_dither(fs_main(other, pixel), pixel.where)"), custom);
     assertFalse(custom.contains(FlixelWgsl3d.FRAG_COORD));
+  }
+
+  @Test
+  void theShadowSettingsCloseTheFrameWhereTheRendererWritesThem() {
+    FlixelWgslLayout frame = FlixelWgslLayout.parseStruct(FlixelWgsl3d.PREAMBLE, "Flixel3dFrame");
+    int at = FlixelWgsl3d.SHADOW_OFFSET;
+    assertEquals(at, frame.getOffset(frame.find("shadowMatrix")));
+    String[] names = { "shadowLight", "shadowPerspective", "shadowTexel", "shadowExtent", "shadowTexelSize",
+        "shadowBias", "shadowSlopeBias", "shadowPadding" };
+    for (int i = 0; i < names.length; i++) {
+      assertEquals(at + 64 + i * 4, frame.getOffset(frame.find(names[i])), names[i]);
+    }
+    assertEquals(FlixelWgsl3d.FRAME_SIZE, at + 96);
+  }
+
+  @Test
+  void theShadowFilterUsesTheWeightsOfTheCpuReference() {
+    float[] w = FlixelShadow.PCF_WEIGHTS;
+    assertTrue(
+        FlixelWgsl3d.PREAMBLE.contains("var weights = array<f32, 3>(" + w[0] + ", " + w[1] + ", " + w[2] + ");"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("fn flixel3d_shadow(worldPosition: vec3f, normal: vec3f) -> f32"));
+    assertTrue(
+        FlixelWgsl3d.PREAMBLE.contains("textureSampleCompareLevel(flixelShadowMap, flixelShadowSampler, uv, depth)"));
+  }
+
+  @Test
+  void theLitToonAndPhysicallyBasedLightShadowOnlyTheShadowCastingLight() {
+    String preamble = FlixelWgsl3d.PREAMBLE;
+    int uses = 0;
+    for (int at = preamble.indexOf("flixel3d_shadow_of(i, shadow)"); at >= 0;
+        at = preamble.indexOf("flixel3d_shadow_of(i, shadow)", at + 1)) {
+      uses++;
+    }
+    assertEquals(3, uses, "flixel3d_light, flixel3d_toon_light and flixel3d_pbr_light");
+    assertTrue(preamble.contains("return select(1.0, shadow, i32(i) == flixelFrame.shadowLight);"));
+    assertTrue(preamble.contains("let ambient = flixel3d_to_linear(flixelFrame.ambient.rgb);"),
+        "the ambient light is added without the shadow");
+    assertTrue(FlixelShader3d.lit().getSource().contains("flixel3d_light("));
+    assertTrue(FlixelShader3d.toon().getSource().contains("flixel3d_toon_light("));
+    assertTrue(FlixelShader3d.pbr().getSource().contains("flixel3d_pbr_light("));
   }
 }

@@ -167,6 +167,9 @@ public final class FlixelRenderer3d {
   /** An outline that is always off, for draws that never get one, such as 3D sprites. */
   static final FlixelOutline NO_OUTLINE = new FlixelOutline();
 
+  /** The extras of a draw that shows a whole texture untinted (see {@link #EXTRA_FLOATS}). Never change them. */
+  static final float[] PLAIN_EXTRAS = { 1f, 1f, 1f, 1f, 1f, 0f, 0f, 0f, 1f, 0f };
+
   private static final long INITIAL_RING_BYTES = 256L << 10;
   private static final long MAX_RING_BYTES = 64L << 20;
   private static final int FRAME_INTS = FlixelWgsl3d.FRAME_SIZE / 4;
@@ -177,6 +180,8 @@ public final class FlixelRenderer3d {
   private static final int RESOLUTION_START = FlixelWgsl3d.RESOLUTION_OFFSET / 4;
   private static final int OUTLINE_START = FlixelWgsl3d.OUTLINE_OFFSET / 4;
   private static final int SHADOW_FRAME_INTS = FlixelShadow.FRAME_SIZE / 4;
+  private static final int RECEIVE_START = FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET / 4;
+  private static final int SHADOW_START = FlixelWgsl3d.SHADOW_OFFSET / 4;
   private static final int CULL_MODES = 3;
   private static final int LAYOUTS = 2;
   private static final int LIGHT_DIRECTIONAL = 0;
@@ -185,7 +190,6 @@ public final class FlixelRenderer3d {
   private static final int WRAP_MODES = 3;
   private static final FlixelMaterial.AlphaMode[] ALPHA_MODES = FlixelMaterial.AlphaMode.values();
   private static final int INITIAL_BLENDED = 16;
-  private static final float[] PLAIN_EXTRAS = { 1f, 1f, 1f, 1f, 1f, 0f, 0f, 0f, 1f, 0f };
 
   private long ringBytes = INITIAL_RING_BYTES;
   private long frameOffset;
@@ -232,6 +236,7 @@ public final class FlixelRenderer3d {
   private final GpuRenderPassDescriptor passDescriptor = new GpuRenderPassDescriptor(1);
   private final GpuRenderPassDepthStencilAttachment depthAttachment = new GpuRenderPassDepthStencilAttachment();
   private final FlixelShadow shadow = new FlixelShadow();
+  private final FlixelMatrix shadowSample = new FlixelMatrix();
   private final int[] shadowData = new int[SHADOW_FRAME_INTS];
   // The depth pass pipelines, by cut-out or solid, culling mode and winding (see getShadowPipeline(...)).
   private final GpuRenderPipeline[] shadowPipelines = new GpuRenderPipeline[2 * CULL_MODES * 2];
@@ -288,6 +293,8 @@ public final class FlixelRenderer3d {
   @Nullable
   private GpuTextureView shadowView;
   @Nullable
+  private GpuSampler shadowSampler;
+  @Nullable
   private FlixelFrustum frustum;
   // The blended draws of the scene being drawn, kept until every solid draw is recorded. The arrays only grow.
   private FlixelMesh[] blendMeshes = new FlixelMesh[INITIAL_BLENDED];
@@ -297,6 +304,7 @@ public final class FlixelRenderer3d {
   private float[] blendExtras = new float[INITIAL_BLENDED * EXTRA_FLOATS];
   private int[] blendOrder = new int[INITIAL_BLENDED];
   private boolean[] blendMirrored = new boolean[INITIAL_BLENDED];
+  private boolean[] blendReceives = new boolean[INITIAL_BLENDED];
   private float eyeX;
   private float eyeY;
   private float eyeZ;
@@ -416,7 +424,7 @@ public final class FlixelRenderer3d {
    */
   public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world,
       boolean mirrored) {
-    submit(mesh, material, world, mirrored, PLAIN_EXTRAS, null);
+    submit(mesh, material, world, mirrored, PLAIN_EXTRAS, null, true);
   }
 
   /**
@@ -439,7 +447,7 @@ public final class FlixelRenderer3d {
    */
   public void drawMesh(@NotNull FlixelMesh mesh, @NotNull FlixelMaterial material, @NotNull FlixelMatrix world,
       boolean mirrored, @Nullable FlixelOutline outline) {
-    submit(mesh, material, world, mirrored, PLAIN_EXTRAS, outline);
+    submit(mesh, material, world, mirrored, PLAIN_EXTRAS, outline, true);
   }
 
   /**
@@ -449,9 +457,10 @@ public final class FlixelRenderer3d {
    * @param extras {@value #EXTRA_FLOATS} floats: the tint (red, green, blue, alpha), then the rows {@code (a, b, c)}
    *     of {@code u = a * u + b * v + c} and of the same for {@code v}. They are copied.
    * @param outline The outline, or {@code null} for the material's own.
+   * @param receives {@code false} to keep shadows off this draw ({@link FlixelObject3d#isReceiveShadows()}).
    */
   void submit(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored, float[] extras,
-      @Nullable FlixelOutline outline) {
+      @Nullable FlixelOutline outline, boolean receives) {
     if (shadowPass) {
       submitShadow(mesh, material, world, mirrored, extras);
       return;
@@ -477,14 +486,14 @@ public final class FlixelRenderer3d {
       }
     }
     if (blended) {
-      keepBlended(mesh, material, world, mirrored, extras);
+      keepBlended(mesh, material, world, mirrored, extras, receives);
       return;
     }
-    boolean drawn = record(mesh, material, world, mirrored, extras, 0);
+    boolean drawn = record(mesh, material, world, mirrored, extras, 0, receives);
     if (outlined) {
       outlineCount++;
       if (drawn) {
-        recordOutline(mesh, material, world, mirrored, extras, line);
+        recordOutline(mesh, material, world, mirrored, extras, line, receives);
       }
     }
   }
@@ -495,7 +504,7 @@ public final class FlixelRenderer3d {
    * @return {@code true} when a draw command was recorded.
    */
   private boolean record(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras, int extrasAt) {
+      float[] extras, int extrasAt, boolean receives) {
     if (drawLog != null) {
       drawLog.add(material);
     }
@@ -516,7 +525,7 @@ public final class FlixelRenderer3d {
     if (group == null) {
       return false;
     }
-    writeObject(world, extras, extrasAt, 0f, 0f);
+    writeObject(world, extras, extrasAt, 0f, 0f, receives);
     long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
     if (objectOffset < 0L) {
       overflow();
@@ -553,7 +562,7 @@ public final class FlixelRenderer3d {
    * uniform.
    */
   private void recordOutline(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras, FlixelOutline line) {
+      float[] extras, FlixelOutline line, boolean receives) {
     FlixelShader3d hull = FlixelShader3d.outline();
     if (!hull.isValid() || !prepareShader(hull)) {
       return;
@@ -573,7 +582,7 @@ public final class FlixelRenderer3d {
     lineExtras[3] = color.getAlpha();
     float thickness = line.getThickness();
     boolean pixels = line.isPixels();
-    writeObject(world, lineExtras, 0, pixels ? 0f : thickness, pixels ? thickness : 0f);
+    writeObject(world, lineExtras, 0, pixels ? 0f : thickness, pixels ? thickness : 0f, receives);
     long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
     if (objectOffset < 0L) {
       overflow();
@@ -636,7 +645,7 @@ public final class FlixelRenderer3d {
     if (group == null) {
       return;
     }
-    writeObject(world, extras, 0, 0f, 0f);
+    writeObject(world, extras, 0, 0f, 0f, false);
     long objectOffset = allocator.allocate(FlixelWgsl3d.OBJECT_SIZE, uniformAlignment);
     if (objectOffset < 0L) {
       overflow();
@@ -706,7 +715,7 @@ public final class FlixelRenderer3d {
     if (shadowAt >= 0 && !renderShadows(target, camera, target.getLights().get(lightOrder[shadowAt]), encoder)) {
       shadowAt = -1;
     }
-    writeFrame(target, camera, lightCount);
+    writeFrame(target, camera, lightCount, shadowAt);
     long offset = allocator.allocate(FlixelWgsl3d.FRAME_SIZE, uniformAlignment);
     if (offset < 0L) {
       overflow();
@@ -793,7 +802,8 @@ public final class FlixelRenderer3d {
 
   /**
    * Draws the shadow map of a scene: aims the light's shadow camera, then lets every child draw again into a depth-only
-   * pass, where {@link #submit(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean, float[], FlixelOutline)} keeps the
+   * pass, where {@link #submit(FlixelMesh, FlixelMaterial, FlixelMatrix, boolean, float[], FlixelOutline, boolean)}
+   * keeps the
    * meshes that cast shadows. Without an encoder the children are only walked, so the counts and the shadow log of
    * tests still change.
    *
@@ -880,7 +890,7 @@ public final class FlixelRenderer3d {
    * measured from the center of {@link #worldBox}, which holds the mesh's box in the world.
    */
   private void keepBlended(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras) {
+      float[] extras, boolean receives) {
     if (blendCount == blendMeshes.length) {
       int size = blendCount * 2;
       blendMeshes = Arrays.copyOf(blendMeshes, size);
@@ -890,6 +900,7 @@ public final class FlixelRenderer3d {
       blendExtras = Arrays.copyOf(blendExtras, size * EXTRA_FLOATS);
       blendOrder = Arrays.copyOf(blendOrder, size);
       blendMirrored = Arrays.copyOf(blendMirrored, size);
+      blendReceives = Arrays.copyOf(blendReceives, size);
     }
     float distance = 0f;
     if (!worldBox.isEmpty()) {
@@ -904,6 +915,7 @@ public final class FlixelRenderer3d {
     blendWorlds[i].set(world);
     blendDistances[i] = distance;
     blendMirrored[i] = mirrored;
+    blendReceives[i] = receives;
     System.arraycopy(extras, 0, blendExtras, i * EXTRA_FLOATS, EXTRA_FLOATS);
   }
 
@@ -928,7 +940,7 @@ public final class FlixelRenderer3d {
     for (int i = 0; i < count; i++) {
       int at = order[i];
       record(blendMeshes[at], blendMaterials[at], blendWorlds[at], blendMirrored[at], blendExtras,
-          at * EXTRA_FLOATS);
+          at * EXTRA_FLOATS, blendReceives[at]);
     }
   }
 
@@ -1015,7 +1027,29 @@ public final class FlixelRenderer3d {
     for (int i = 1; i < FlixelMaterial.SLOT_COUNT; i++) {
       setTextureEntry(e[4 + i], FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i - 1);
     }
+    GpuBindGroupLayoutEntry map = e[FlixelWgsl3d.SHADOW_MAP_BINDING];
+    map.reset();
+    map.binding = FlixelWgsl3d.SHADOW_MAP_BINDING;
+    map.visibility = GpuShaderStage.FRAGMENT;
+    map.texture.sampleType = GpuTextureSampleType.DEPTH;
+    map.texture.viewDimension = GpuTextureViewDimension.D2;
+    GpuBindGroupLayoutEntry compare = e[FlixelWgsl3d.SHADOW_SAMPLER_BINDING];
+    compare.reset();
+    compare.binding = FlixelWgsl3d.SHADOW_SAMPLER_BINDING;
+    compare.visibility = GpuShaderStage.FRAGMENT;
+    compare.sampler.type = GpuSamplerBindingType.COMPARISON;
     frameworkLayout = current.createBindGroupLayout(layoutDescriptor);
+    // Linear filtering makes each comparison blend the results of 4 map pixels, which smooths the filter's steps.
+    samplerDescriptor.reset();
+    samplerDescriptor.label = "flixel3d shadow sampler";
+    samplerDescriptor.addressModeU = GpuAddressMode.CLAMP_TO_EDGE;
+    samplerDescriptor.addressModeV = GpuAddressMode.CLAMP_TO_EDGE;
+    samplerDescriptor.addressModeW = GpuAddressMode.CLAMP_TO_EDGE;
+    samplerDescriptor.magFilter = GpuFilterMode.LINEAR;
+    samplerDescriptor.minFilter = GpuFilterMode.LINEAR;
+    samplerDescriptor.mipmapFilter = GpuMipmapFilterMode.NEAREST;
+    samplerDescriptor.compare = GpuCompareFunction.LESS_EQUAL;
+    shadowSampler = current.createSampler(samplerDescriptor);
 
     FlixelImage pixel = new FlixelImage(1, 1);
     pixel.fill(0xFFFFFFFF);
@@ -1102,6 +1136,10 @@ public final class FlixelRenderer3d {
       shadowModule = null;
     }
     releaseShadowTexture();
+    if (shadowSampler != null) {
+      shadowSampler.release();
+      shadowSampler = null;
+    }
   }
 
   /**
@@ -1529,7 +1567,8 @@ public final class FlixelRenderer3d {
     GpuBindGroup group = material.frameworkGroups[slot];
     GpuTextureView[] views = material.boundViews;
     int first = slot * FlixelMaterial.SLOT_COUNT;
-    boolean changed = group == null || material.boundSamplers[slot] != sampler || material.boundRings[slot] != ring;
+    boolean changed = group == null || material.boundSamplers[slot] != sampler || material.boundRings[slot] != ring
+        || material.boundShadowMaps[slot] != shadowView;
     for (int i = 0; i < FlixelMaterial.SLOT_COUNT; i++) {
       FlixelGpuTexture texture = gpuTextureOf(material, i);
       if (texture == null) {
@@ -1570,10 +1609,15 @@ public final class FlixelRenderer3d {
         entries[4 + i].binding = FlixelWgsl3d.EXTRA_TEXTURE_BINDING + i - 1;
         entries[4 + i].textureView = views[first + i];
       }
+      entries[FlixelWgsl3d.SHADOW_MAP_BINDING].binding = FlixelWgsl3d.SHADOW_MAP_BINDING;
+      entries[FlixelWgsl3d.SHADOW_MAP_BINDING].textureView = shadowView;
+      entries[FlixelWgsl3d.SHADOW_SAMPLER_BINDING].binding = FlixelWgsl3d.SHADOW_SAMPLER_BINDING;
+      entries[FlixelWgsl3d.SHADOW_SAMPLER_BINDING].sampler = shadowSampler;
       group = device.createBindGroup(groupDescriptor);
       material.frameworkGroups[slot] = group;
       material.boundSamplers[slot] = sampler;
       material.boundRings[slot] = ring;
+      material.boundShadowMaps[slot] = shadowView;
     }
     return group;
   }
@@ -1672,7 +1716,7 @@ public final class FlixelRenderer3d {
     return device.createBuffer(bufferDescriptor);
   }
 
-  private void writeFrame(FlixelScene3d target, FlixelCamera3d camera, int count) {
+  private void writeFrame(FlixelScene3d target, FlixelCamera3d camera, int count, int shadowAt) {
     putMatrix(frameData, 0, camera.getCombined());
     putMatrix(frameData, 16, camera.getView());
     putMatrix(frameData, 32, camera.getProjection());
@@ -1723,6 +1767,34 @@ public final class FlixelRenderer3d {
     frameData[RESOLUTION_START + 1] = Float.floatToRawIntBits(target.getTargetHeight());
     frameData[RESOLUTION_START + 2] = target.getRetroFlags();
     frameData[RESOLUTION_START + 3] = Float.floatToRawIntBits(FlixelStyle.levels(target.getColorDepth()));
+    writeShadow(lights, shadowAt);
+  }
+
+  /**
+   * Writes the shadow settings of the frame uniform: how to find a point in the shadow map that was just drawn, and
+   * the shadow-casting light's biases, or a light index of -1 when the scene has no shadows.
+   */
+  private void writeShadow(FlixelArray<FlixelLight> lights, int shadowAt) {
+    int at = SHADOW_START;
+    if (shadowAt < 0) {
+      for (int i = 0; i < 24; i++) {
+        frameData[at + i] = 0;
+      }
+      frameData[at + 16] = -1;
+      return;
+    }
+    FlixelLight light = lights.get(lightOrder[shadowAt]);
+    float extent = (float) shadow.size / shadowTextureSize;
+    shadow.writeSampleMatrix(extent, shadowSample);
+    putMatrix(frameData, at, shadowSample);
+    frameData[at + 16] = shadowAt;
+    frameData[at + 17] = shadow.perspective ? 1 : 0;
+    frameData[at + 18] = Float.floatToRawIntBits(1f / shadowTextureSize);
+    frameData[at + 19] = Float.floatToRawIntBits(extent);
+    frameData[at + 20] = Float.floatToRawIntBits(shadow.texelSize);
+    frameData[at + 21] = Float.floatToRawIntBits(light.getShadowBias());
+    frameData[at + 22] = Float.floatToRawIntBits(light.getShadowSlopeBias());
+    frameData[at + 23] = 0;
   }
 
   /**
@@ -1790,7 +1862,8 @@ public final class FlixelRenderer3d {
     };
   }
 
-  private void writeObject(FlixelMatrix world, float[] extras, int at, float outlineMeters, float outlinePixels) {
+  private void writeObject(FlixelMatrix world, float[] extras, int at, float outlineMeters, float outlinePixels,
+      boolean receives) {
     putMatrix(objectData, 0, world);
     // The normal matrix is the inverse transpose of the model matrix, so normals stay at right angles to surfaces
     // that were stretched. Each of its three columns takes four slots in a uniform.
@@ -1817,6 +1890,10 @@ public final class FlixelRenderer3d {
     objectData[OUTLINE_START + 1] = Float.floatToRawIntBits(outlinePixels);
     objectData[OUTLINE_START + 2] = 0;
     objectData[OUTLINE_START + 3] = 0;
+    objectData[RECEIVE_START] = receives ? 1 : 0;
+    objectData[RECEIVE_START + 1] = 0;
+    objectData[RECEIVE_START + 2] = 0;
+    objectData[RECEIVE_START + 3] = 0;
   }
 
   private static void putMatrix(int[] out, int at, FlixelMatrix matrix) {
@@ -1856,6 +1933,20 @@ public final class FlixelRenderer3d {
    */
   public int getPipelineCount() {
     return pipelines.getSize();
+  }
+
+  /**
+   * Returns the 4 bytes at a byte offset of the frame uniform last written, as the bits of an int. Used by tests.
+   */
+  int getFrameWord(int offset) {
+    return frameData[offset / 4];
+  }
+
+  /**
+   * Returns the 4 bytes at a byte offset of the object uniform last written, as the bits of an int. Used by tests.
+   */
+  int getObjectWord(int offset) {
+    return objectData[offset / 4];
   }
 
   /**

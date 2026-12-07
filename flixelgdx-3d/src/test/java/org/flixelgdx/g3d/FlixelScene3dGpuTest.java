@@ -1086,8 +1086,41 @@ class FlixelScene3dGpuTest {
       assertFrameIsValid();
       assertEquals(256, renderer().getShadowTextureSize());
       assertEquals(3, renderer().getShadowFrameDraws());
+      scene.getLights().get(0).setCastShadows(false);
+      other.getLights().get(0).setCastShadows(false);
+      assertFrameIsValid();
+      assertFrameIsValid();
+      assertEquals(1, renderer().getShadowTextureSize());
     } finally {
       other.destroy();
     }
+  }
+
+  @Test
+  void theFrameNamesTheShadowCastingLightAndEachDrawSaysWhetherItReceivesShadows() {
+    FlixelModel model = new FlixelModel(FlixelMesh.box(1f), FlixelMaterial.lit(FlixelColor.WHITE));
+    scene.add(model);
+    FlixelLight sun = scene.getLights().get(0);
+    scene.addLight(FlixelLight.directional(0f, -1f, 0f).setCastShadows(true).setShadowBias(0.05f)
+        .setShadowSlopeBias(3f).setShadowMapSize(64));
+    assertFrameIsValid();
+    int at = FlixelWgsl3d.SHADOW_OFFSET;
+    assertEquals(1, renderer().getFrameWord(at + 64), "the second light casts the shadows");
+    assertEquals(0, renderer().getFrameWord(at + 68), "a directional map is orthographic");
+    assertEquals(1f / 64f, Float.intBitsToFloat(renderer().getFrameWord(at + 72)), 1e-7f);
+    assertEquals(1f, Float.intBitsToFloat(renderer().getFrameWord(at + 76)), 1e-7f);
+    assertEquals(0.05f, Float.intBitsToFloat(renderer().getFrameWord(at + 84)), 1e-7f);
+    assertEquals(3f, Float.intBitsToFloat(renderer().getFrameWord(at + 88)), 1e-7f);
+    assertEquals(1, renderer().getObjectWord(FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET));
+    model.setReceiveShadows(false);
+    assertFrameIsValid();
+    assertEquals(0, renderer().getObjectWord(FlixelWgsl3d.RECEIVE_SHADOWS_OFFSET));
+    sun.setCastShadows(true);
+    assertFrameIsValid();
+    assertEquals(0, renderer().getFrameWord(at + 64), "the first shadow-casting directional light wins");
+    sun.setCastShadows(false);
+    scene.getLights().get(1).setCastShadows(false);
+    assertFrameIsValid();
+    assertEquals(-1, renderer().getFrameWord(at + 64), "no light casts shadows");
   }
 }

@@ -49,9 +49,14 @@ import java.util.Arrays;
  *       color, the alpha cutoff, the toon bands and rim light of {@link FlixelMaterial#toon(FlixelColor)}, and the
  *       emissive color, metallic, roughness, normal scale and occlusion strength of
  *       {@link FlixelMaterial#pbr(FlixelColor)}), {@code flixelTexture} (the base color texture),
- *       {@code flixelSampler} (shared by every texture of the material), and {@code flixelMetallicRoughnessTexture},
+ *       {@code flixelSampler} (shared by every texture of the material), {@code flixelMetallicRoughnessTexture},
  *       {@code flixelNormalTexture}, {@code flixelOcclusionTexture} and {@code flixelEmissiveTexture}, which hold a
- *       neutral pixel (white, or a flat normal) when the material has no such texture.</li>
+ *       neutral pixel (white, or a flat normal) when the material has no such texture, and {@code flixelShadowMap}
+ *       with its comparison sampler {@code flixelShadowSampler}.</li>
+ *   <li>The shadow helper {@code flixel3d_shadow(worldPosition, normal)}, how much of the scene's shadow-casting light
+ *       ({@code flixelFrame.lights[flixelFrame.shadowLight]}, when {@code flixelFrame.shadowLight} is not -1) reaches
+ *       a point. {@code flixel3d_light(...)}, {@code flixel3d_toon_light(...)} and {@code flixel3d_pbr_light(...)}
+ *       already use it; a shader that lights surfaces its own way multiplies that light's direct light by it.</li>
  *   <li>The default vertex entry point {@value #DEFAULT_VERTEX_ENTRY}, and the helpers
  *       {@code flixel3d_base_color(uv)}, {@code flixel3d_uv(uv)}, {@code flixel3d_light(normal, worldPosition)},
  *       {@code flixel3d_toon_light(normal, worldPosition, bands)}, {@code flixel3d_toon_band(amount, bands)},
@@ -184,6 +189,8 @@ public final class FlixelWgsl3d {
           //   binding 6: the normal map (a flat normal when there is none)
           //   binding 7: the occlusion texture (in red; a white pixel when there is none)
           //   binding 8: the emissive texture (a white pixel when there is none)
+          //   binding 9: the shadow map of the scene's shadow-casting light (a placeholder when no light casts shadows)
+          //   binding 10: the comparison sampler that reads the shadow map
           //
           // Bind group 1 belongs to the shader. Declare one uniform struct at @group(1) @binding(0) and set its members
           // by name from Java with FlixelMaterial.setUniform(...).
@@ -197,6 +204,10 @@ public final class FlixelWgsl3d {
           // fragment entry point after the file, which calls fs_main, lowers the color to the scene's color depth with
           // flixel3d_dither(...), and then keeps the color opaque, cuts out pixels below the alpha cutoff
           // (FlixelMaterial.AlphaMode.MASK) or premultiplies the color for blending (BLEND).
+          //
+          // Shadows: flixel3d_light(...), flixel3d_toon_light(...) and flixel3d_pbr_light(...) already darken the light of the
+          // scene's shadow-casting light where something blocks it. A shader that lights surfaces its own way multiplies that
+          // light (flixelFrame.lights[flixelFrame.shadowLight]) by flixel3d_shadow(worldPosition, normal).
           //
           // Colors are stored the way the 2D renderer stores them: as they appear on screen (sRGB), not linear. fs_main
           // returns such a color too. Lighting math is more correct in linear space, so flixel3d_to_linear(...) and
@@ -277,6 +288,25 @@ public final class FlixelWgsl3d {
             // How many steps above 0 each color channel keeps: 2 to the power of the scene's color depth in bits, minus 1, such
             // as 31.0 for 5 bits. 255.0 keeps every step of the color target.
             colorLevels: f32,
+            // Maps a world position to the shadow map: after dividing by w, x and y are the texture coordinate in
+            // flixelShadowMap and z is the depth to compare. See flixel3d_shadow(...).
+            shadowMatrix: mat4x4f,
+            // The index in lights of the light that casts shadows, or -1 when no light does.
+            shadowLight: i32,
+            // 1 when the shadow map was drawn with a perspective projection (a spot light), 0 for a directional light.
+            shadowPerspective: u32,
+            // One pixel of the shadow texture, in texture coordinates (1 divided by its size).
+            shadowTexel: f32,
+            // How much of the shadow texture the map fills, in texture coordinates from its top-left (1 when all of it).
+            shadowExtent: f32,
+            // The width of one shadow map pixel in meters for a directional light, or per meter of distance from a spot light.
+            shadowTexelSize: f32,
+            // How far a point is moved toward the light before it is tested, in meters (FlixelLight.setShadowBias(...)).
+            shadowBias: f32,
+            // How many shadow map pixels per unit of slope the point is moved further (FlixelLight.setShadowSlopeBias(...)).
+            shadowSlopeBias: f32,
+            // Not used; it keeps the size of the struct a multiple of 16 bytes.
+            shadowPadding: f32,
           }
 
           // Everything that belongs to the object being drawn.
@@ -294,6 +324,8 @@ public final class FlixelWgsl3d {
             // How far the outline draw of a mesh pushes its vertices out: x in meters, y in pixels of the color target. Both
             // are 0 in every other draw. In an outline draw, tint holds the outline color.
             outline: vec4f,
+            // 1 when shadows fall on the object (FlixelObject3d.setReceiveShadows(...)), 0 when they do not.
+            receiveShadows: u32,
           }
 
           // The material settings every material has.
@@ -331,6 +363,8 @@ public final class FlixelWgsl3d {
           @group(0) @binding(6) var flixelNormalTexture: texture_2d<f32>;
           @group(0) @binding(7) var flixelOcclusionTexture: texture_2d<f32>;
           @group(0) @binding(8) var flixelEmissiveTexture: texture_2d<f32>;
+          @group(0) @binding(9) var flixelShadowMap: texture_depth_2d;
+          @group(0) @binding(10) var flixelShadowSampler: sampler_comparison;
 
           // One vertex of a mesh: position and normal in the object's own space, and the texture coordinate.
           struct Flixel3dVertexInput {
@@ -488,18 +522,73 @@ public final class FlixelWgsl3d {
           }
 
           // Returns the linear light that reaches a surface: the ambient light plus every light (Lambert), each faded by its
-          // distance and cone (see flixel3d_light_at(...)).
+          // distance and cone (see flixel3d_light_at(...)), and the shadow-casting light by its shadow.
           fn flixel3d_light(normal: vec3f, worldPosition: vec3f) -> vec3f {
             let n = normalize(normal);
             var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
+            let shadow = flixel3d_shadow(worldPosition, n);
             let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
             for (var i = 0u; i < count; i++) {
               let light = flixelFrame.lights[i];
               let at = flixel3d_light_at(light, worldPosition);
-              let amount = max(dot(n, at.xyz), 0.0) * at.w;
+              let amount = max(dot(n, at.xyz), 0.0) * at.w * flixel3d_shadow_of(i, shadow);
               total += flixel3d_to_linear(light.color) * light.intensity * amount;
             }
             return total;
+          }
+
+          // Returns how much of the shadow-casting light (flixelFrame.lights[flixelFrame.shadowLight]) reaches a point, from 0
+          // (fully in shadow) to 1 (fully lit). It is 1 when no light casts shadows, when the object does not receive them, and
+          // outside the part of the world the shadow map covers. normal is the surface normal in world space; it does not have to
+          // be normalized. Multiply only that light's direct light by it, never the ambient light.
+          //
+          // The point is first moved toward the light by the bias (flixelFrame.shadowBias, plus flixelFrame.shadowSlopeBias map
+          // pixels times the tangent of the angle between the surface and the light), so a surface does not shadow itself. Then
+          // the 3 by 3 map pixels around it are tested with a comparison sampler, each test already smoothed between 4 pixels by
+          // the sampler, and added with the weights 1/4, 1/2 and 1/4 along each axis (FlixelShadow.PCF_WEIGHTS), which softens
+          // the edges of the shadow.
+          fn flixel3d_shadow(worldPosition: vec3f, normal: vec3f) -> f32 {
+            let index = flixelFrame.shadowLight;
+            if (index < 0 || flixelObject.receiveShadows == 0u) {
+              return 1.0;
+            }
+            let light = flixelFrame.lights[u32(index)];
+            let toLight = flixel3d_light_at(light, worldPosition).xyz;
+            let cosAngle = clamp(dot(normalize(normal), toLight), 0.0, 1.0);
+            let tanAngle = min(sqrt(1.0 - cosAngle * cosAngle) / max(cosAngle, 0.0001), 10.0);
+            var texelSize = flixelFrame.shadowTexelSize;
+            if (flixelFrame.shadowPerspective != 0u) {
+              texelSize *= length(light.position - worldPosition);
+            }
+            let offset = flixelFrame.shadowBias + flixelFrame.shadowSlopeBias * texelSize * tanAngle;
+            let p = flixelFrame.shadowMatrix * vec4f(worldPosition + toLight * offset, 1.0);
+            if (p.w <= 0.0) {
+              return 1.0;
+            }
+            let coord = p.xyz / p.w;
+            let extent = flixelFrame.shadowExtent;
+            if (coord.x < 0.0 || coord.y < 0.0 || coord.x > extent || coord.y > extent || coord.z > 1.0) {
+              return 1.0;
+            }
+            // The tests stay inside this scene's part of the texture, even at its edge.
+            let step = flixelFrame.shadowTexel;
+            let low = vec2f(step * 0.5);
+            let high = vec2f(extent - step * 0.5);
+            let depth = max(coord.z, 0.0);
+            var weights = array<f32, 3>(0.25, 0.5, 0.25);
+            var lit = 0.0;
+            for (var y = 0; y < 3; y++) {
+              for (var x = 0; x < 3; x++) {
+                let uv = clamp(coord.xy + vec2f(f32(x - 1), f32(y - 1)) * step, low, high);
+                lit += weights[x] * weights[y] * textureSampleCompareLevel(flixelShadowMap, flixelShadowSampler, uv, depth);
+              }
+            }
+            return lit;
+          }
+
+          // Returns shadow when i is the index of the shadow-casting light in flixelFrame.lights, and 1 for every other light.
+          fn flixel3d_shadow_of(i: u32, shadow: f32) -> f32 {
+            return select(1.0, shadow, i32(i) == flixelFrame.shadowLight);
           }
 
           // Splits an amount of light from 0 to 1 into flat bands, for a hand-drawn (toon) look. With 3 bands, amounts below
@@ -514,16 +603,17 @@ public final class FlixelWgsl3d {
           }
 
           // Returns the linear light that reaches a surface like flixel3d_light(...), with the amount of every light (its angle,
-          // distance and cone together) split into flat bands by flixel3d_toon_band(...). The ambient light is not split, so the
-          // dark side keeps its color.
+          // distance, cone and shadow together) split into flat bands by flixel3d_toon_band(...). The ambient light is not
+          // split, so the dark side keeps its color.
           fn flixel3d_toon_light(normal: vec3f, worldPosition: vec3f, bands: f32) -> vec3f {
             let n = normalize(normal);
             var total = flixel3d_to_linear(flixelFrame.ambient.rgb);
+            let shadow = flixel3d_shadow(worldPosition, n);
             let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
             for (var i = 0u; i < count; i++) {
               let light = flixelFrame.lights[i];
               let at = flixel3d_light_at(light, worldPosition);
-              let amount = flixel3d_toon_band(max(dot(n, at.xyz), 0.0) * at.w, bands);
+              let amount = flixel3d_toon_band(max(dot(n, at.xyz), 0.0) * at.w * flixel3d_shadow_of(i, shadow), bands);
               total += flixel3d_to_linear(light.color) * light.intensity * amount;
             }
             return total;
@@ -601,7 +691,7 @@ public final class FlixelWgsl3d {
           }
 
           // Returns the linear light a physically based surface sends toward the camera: every light through the Cook-Torrance
-          // specular and Lambert diffuse terms, plus the scene's ambient light (a flat color from every direction, darkened by
+          // specular and Lambert diffuse terms (the shadow-casting light darkened by its shadow), plus the scene's ambient light
           // occlusion). albedo is the linear base color, and normal must be normalized. A light of intensity 1 shining straight
           // onto a white, fully rough, non-metallic surface gives the same brightness as flixel3d_light(...), because the light
           // is multiplied by pi to cancel the 1 / pi of the diffuse term.
@@ -615,6 +705,7 @@ public final class FlixelWgsl3d {
             let f0 = mix(vec3f(0.04), albedo, metal);
             let diffuseColor = albedo * (1.0 - metal);
             var total = vec3f(0.0);
+            let shadow = flixel3d_shadow(worldPosition, normal);
             let count = min(flixelFrame.lightCount, FLIXEL3D_MAX_LIGHTS);
             for (var i = 0u; i < count; i++) {
               let light = flixelFrame.lights[i];
@@ -628,7 +719,8 @@ public final class FlixelWgsl3d {
               let f = flixel3d_brdf_fresnel(f0, dot(v, h));
               let specular = f * flixel3d_brdf_distribution(nDotH, alpha) * flixel3d_brdf_visibility(nDotV, nDotL, alpha);
               let diffuse = (vec3f(1.0) - f) * diffuseColor / FLIXEL3D_PI;
-              let radiance = flixel3d_to_linear(light.color) * light.intensity * at.w * FLIXEL3D_PI;
+              let radiance = flixel3d_to_linear(light.color) * light.intensity * at.w * flixel3d_shadow_of(i, shadow)
+                  * FLIXEL3D_PI;
               total += (diffuse + specular) * radiance * nDotL;
             }
             let ambient = flixel3d_to_linear(flixelFrame.ambient.rgb);
@@ -729,10 +821,10 @@ public final class FlixelWgsl3d {
   public static final String ALPHA_MODE_CONSTANT = "flixel3d_alpha_mode";
 
   /** The byte size of the {@code Flixel3dFrame} uniform at binding 0 of group 0. */
-  public static final int FRAME_SIZE = 784;
+  public static final int FRAME_SIZE = 880;
 
   /** The byte size of the {@code Flixel3dObject} uniform at binding 1 of group 0. */
-  public static final int OBJECT_SIZE = 176;
+  public static final int OBJECT_SIZE = 192;
 
   /** The byte size of the {@code Flixel3dMaterial} uniform at binding 2 of group 0. */
   public static final int MATERIAL_SIZE = 80;
@@ -767,6 +859,13 @@ public final class FlixelWgsl3d {
   /** The byte offset of the number of color steps per channel ({@code colorLevels}) inside the frame uniform. */
   public static final int COLOR_LEVELS_OFFSET = 780;
 
+  /**
+   * The byte offset of the shadow matrix ({@code shadowMatrix}) inside the frame uniform; the index of the
+   * shadow-casting light, the perspective flag, the size of one pixel of the shadow texture, the part of it the map
+   * fills, the width of one map pixel in the world and the two biases follow it.
+   */
+  public static final int SHADOW_OFFSET = 784;
+
   /** The binding of the base color texture in {@link #FRAMEWORK_GROUP}; the other textures follow the sampler. */
   public static final int TEXTURE_BINDING = 3;
 
@@ -779,11 +878,23 @@ public final class FlixelWgsl3d {
    */
   public static final int EXTRA_TEXTURE_BINDING = 5;
 
-  /** The number of bindings in {@link #FRAMEWORK_GROUP}: three uniforms, five textures and a sampler. */
-  public static final int FRAMEWORK_BINDINGS = 9;
+  /** The binding of the shadow map ({@code texture_depth_2d}) in {@link #FRAMEWORK_GROUP}. */
+  public static final int SHADOW_MAP_BINDING = 9;
+
+  /** The binding of the comparison sampler that reads the shadow map in {@link #FRAMEWORK_GROUP}. */
+  public static final int SHADOW_SAMPLER_BINDING = 10;
+
+  /**
+   * The number of bindings in {@link #FRAMEWORK_GROUP}: three uniforms, five textures, a sampler, the shadow map and
+   * its comparison sampler.
+   */
+  public static final int FRAMEWORK_BINDINGS = 11;
 
   /** The byte offset of the outline size inside the object uniform. */
   public static final int OUTLINE_OFFSET = 160;
+
+  /** The byte offset of the flag that says whether shadows fall on the object, inside the object uniform. */
+  public static final int RECEIVE_SHADOWS_OFFSET = 176;
 
   /** The byte offset of the first light inside the frame uniform. */
   public static final int LIGHTS_OFFSET = 224;

@@ -392,7 +392,7 @@ public class FlixelSprite3d extends FlixelObject3d implements FlixelAnimationTar
     extras[3] = color.getAlpha();
     writeTextureTransform(frame, flipX, flipY, extras, 4);
     renderer.submit(getQuad(), material, drawMatrix, FlixelRenderer3d.isMirrored(drawMatrix), extras,
-        FlixelRenderer3d.NO_OUTLINE);
+        FlixelRenderer3d.NO_OUTLINE, isReceiveShadows());
   }
 
   /**

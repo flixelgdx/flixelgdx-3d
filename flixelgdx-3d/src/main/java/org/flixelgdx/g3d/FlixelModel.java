@@ -206,10 +206,12 @@ public class FlixelModel extends FlixelObject3d {
     FlixelOutline line = outline.isEnabled() ? outline : null;
     if (shown == null) {
       if (mesh != null && material != null) {
-        renderer.drawMesh(mesh, material, getWorldMatrix(), isWorldMirrored(), line);
+        renderer.submit(mesh, material, getWorldMatrix(), isWorldMirrored(), FlixelRenderer3d.PLAIN_EXTRAS, line,
+            isReceiveShadows());
       }
       return;
     }
+    boolean receives = isReceiveShadows();
     FlixelModelNode[] all = nodes;
     for (int i = 0; i < all.length; i++) {
       int meshIndex = shown.getNodeMesh(i);
@@ -224,7 +226,7 @@ public class FlixelModel extends FlixelObject3d {
       for (int p = first; p < end; p++) {
         FlixelMaterial part = partMaterials[p];
         if (part != null) {
-          renderer.drawMesh(shown.getPrimitive(p), part, world, mirrored, line);
+          renderer.submit(shown.getPrimitive(p), part, world, mirrored, FlixelRenderer3d.PLAIN_EXTRAS, line, receives);
         }
       }
     }
