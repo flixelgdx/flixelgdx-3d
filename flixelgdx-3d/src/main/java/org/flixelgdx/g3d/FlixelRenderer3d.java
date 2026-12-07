@@ -252,8 +252,11 @@ public final class FlixelRenderer3d {
   private final FlixelShadow shadow = new FlixelShadow();
   private final FlixelMatrix shadowSample = new FlixelMatrix();
   private final int[] shadowData = new int[SHADOW_FRAME_INTS];
-  // The depth pass pipelines, by cut-out or solid, culling mode and winding (see getShadowPipeline(...)).
-  private final GpuRenderPipeline[] shadowPipelines = new GpuRenderPipeline[2 * CULL_MODES * 2];
+  // The depth pass pipelines, by skinned or not, cut-out or solid, culling mode and winding (see getShadowPipeline(...)).
+  private final GpuRenderPipeline[] shadowPipelines = new GpuRenderPipeline[2 * 2 * CULL_MODES * 2];
+  // The vertex buffers of the depth pass: only the plain buffer, or the plain, joint and weight buffers.
+  private final GpuVertexBufferLayout[] shadowBuffers = { vertexLayout };
+  private final GpuVertexBufferLayout[] shadowSkinnedBuffers = { vertexLayout, jointLayout, weightLayout };
   private final GpuRenderPipelineDescriptor shadowPipelineDescriptor = new GpuRenderPipelineDescriptor();
   private final GpuFragmentState shadowFragment = new GpuFragmentState(0, 0);
   private final GpuDepthStencilState shadowDepthState = new GpuDepthStencilState();
@@ -387,7 +390,7 @@ public final class FlixelRenderer3d {
     shadowDepthState.depthWriteEnabled = GpuOptionalBool.TRUE;
     shadowDepthState.depthCompare = GpuCompareFunction.LESS;
     shadowPipelineDescriptor.vertex.bufferCount = 1;
-    shadowPipelineDescriptor.vertex.buffers = new GpuVertexBufferLayout[] { vertexLayout };
+    shadowPipelineDescriptor.vertex.buffers = shadowBuffers;
     shadowPipelineDescriptor.vertex.entryPoint = FlixelShadow.VERTEX_ENTRY;
     shadowPipelineDescriptor.primitive.topology = GpuPrimitiveTopology.TRIANGLE_LIST;
     shadowPipelineDescriptor.depthStencil = shadowDepthState;
@@ -696,7 +699,7 @@ public final class FlixelRenderer3d {
       shadowLog.add(material);
     }
     if (recording) {
-      recordShadow(mesh, material, world, mirrored, extras);
+      recordShadow(mesh, material, world, mirrored, extras, joints);
     }
   }
 
@@ -705,14 +708,15 @@ public final class FlixelRenderer3d {
    * where the base color's alpha passes the cutoff.
    */
   private void recordShadow(FlixelMesh mesh, FlixelMaterial material, FlixelMatrix world, boolean mirrored,
-      float[] extras) {
+      float[] extras, long joints) {
     if (!mesh.upload(device, queue, generation, bufferDescriptor)) {
       return;
     }
     // A shader whose fs_main is not wrapped cannot cut out pixels in the scene either, so it casts a solid shadow.
     boolean mask = material.getAlphaMode() == FlixelMaterial.AlphaMode.MASK && material.getShader().handlesAlpha();
     int cull = material.isDoubleSided() ? CULL_NONE : CULL_BACK;
-    GpuRenderPipeline pipeline = getShadowPipeline(mask, cull, mirrored);
+    boolean skinned = layoutOf(mesh, joints) >= LAYOUT_SKINNED;
+    GpuRenderPipeline pipeline = getShadowPipeline(skinned, mask, cull, mirrored);
     GpuBindGroup group = pipeline == null ? null : mask ? prepareShadowMaterial(material) : prepareShadowSolidGroup();
     if (group == null) {
       return;
@@ -730,10 +734,17 @@ public final class FlixelRenderer3d {
     }
     dynamicOffsets[0] = (int) shadowFrameOffset;
     dynamicOffsets[1] = (int) objectOffset;
-    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, group, dynamicOffsets, 2);
+    dynamicOffsets[2] = skinned ? (int) joints : 0;
+    pass.setBindGroup(FlixelWgsl3d.FRAMEWORK_GROUP, group, dynamicOffsets, 3);
     GpuBuffer vertices = mesh.getVertexBuffer();
     GpuBuffer indices = mesh.getIndexBuffer();
     pass.setVertexBuffer(0, vertices, 0L, vertices.getSize());
+    if (skinned) {
+      GpuBuffer jointBuffer = mesh.getJointBuffer();
+      GpuBuffer weightBuffer = mesh.getWeightBuffer();
+      pass.setVertexBuffer(1, jointBuffer, 0L, jointBuffer.getSize());
+      pass.setVertexBuffer(2, weightBuffer, 0L, weightBuffer.getSize());
+    }
     pass.setIndexBuffer(indices, GpuIndexFormat.UINT32, 0L, indices.getSize());
     pass.drawIndexed(mesh.getIndexCount(), 1, 0, 0, 0);
     shadowFrameDraws++;
@@ -1124,8 +1135,7 @@ public final class FlixelRenderer3d {
     compare.binding = FlixelWgsl3d.SHADOW_SAMPLER_BINDING;
     compare.visibility = GpuShaderStage.FRAGMENT;
     compare.sampler.type = GpuSamplerBindingType.COMPARISON;
-    setUniformEntry(e[FlixelWgsl3d.JOINTS_BINDING], FlixelWgsl3d.JOINTS_BINDING, FlixelWgsl3d.JOINTS_SIZE, true);
-    e[FlixelWgsl3d.JOINTS_BINDING].visibility = GpuShaderStage.VERTEX;
+    setJointsEntry(e[FlixelWgsl3d.JOINTS_BINDING]);
     frameworkLayout = current.createBindGroupLayout(layoutDescriptor);
     // Linear filtering makes each comparison blend the results of 4 map pixels, which smooths the filter's steps.
     samplerDescriptor.reset();
@@ -1274,14 +1284,15 @@ public final class FlixelRenderer3d {
     shadowModule = device.createShaderModule(moduleDescriptor);
     layoutDescriptor.reset();
     layoutDescriptor.label = "flixel3d shadow solid";
-    layoutDescriptor.entryCount = 2;
+    layoutDescriptor.entryCount = 3;
     GpuBindGroupLayoutEntry[] e = layoutDescriptor.entries;
     setUniformEntry(e[0], 0, FlixelShadow.FRAME_SIZE, true);
     setUniformEntry(e[1], 1, FlixelWgsl3d.OBJECT_SIZE, true);
+    setJointsEntry(e[2]);
     shadowSolidLayout = device.createBindGroupLayout(layoutDescriptor);
     layoutDescriptor.reset();
     layoutDescriptor.label = "flixel3d shadow mask";
-    layoutDescriptor.entryCount = 5;
+    layoutDescriptor.entryCount = 6;
     setUniformEntry(e[0], 0, FlixelShadow.FRAME_SIZE, true);
     setUniformEntry(e[1], 1, FlixelWgsl3d.OBJECT_SIZE, true);
     setUniformEntry(e[2], 2, FlixelWgsl3d.MATERIAL_SIZE, false);
@@ -1290,6 +1301,7 @@ public final class FlixelRenderer3d {
     e[4].binding = FlixelWgsl3d.SAMPLER_BINDING;
     e[4].visibility = GpuShaderStage.FRAGMENT;
     e[4].sampler.type = GpuSamplerBindingType.FILTERING;
+    setJointsEntry(e[5]);
     shadowMaskLayout = device.createBindGroupLayout(layoutDescriptor);
     shadowSolidPipelineLayout = createPipelineLayout(shadowSolidLayout, "flixel3d shadow solid");
     shadowMaskPipelineLayout = createPipelineLayout(shadowMaskLayout, "flixel3d shadow mask");
@@ -1305,17 +1317,21 @@ public final class FlixelRenderer3d {
   }
 
   /**
-   * Returns the depth pass pipeline for a solid or cut-out mesh, a culling mode and a winding, building it the first
-   * time. Solid meshes get no fragment stage at all, which is the cheapest way to write depth.
+   * Returns the depth pass pipeline for a skinned or plain, solid or cut-out mesh, a culling mode and a winding,
+   * building it the first time. Solid meshes get no fragment stage at all, which is the cheapest way to write depth.
    */
   @Nullable
-  private GpuRenderPipeline getShadowPipeline(boolean mask, int cull, boolean mirrored) {
-    int index = ((mask ? CULL_MODES : 0) + cull) * 2 + (mirrored ? 1 : 0);
+  private GpuRenderPipeline getShadowPipeline(boolean skinned, boolean mask, int cull, boolean mirrored) {
+    int index = shadowPipelineIndex(skinned, mask, cull, mirrored);
     GpuRenderPipeline found = shadowPipelines[index];
     if (found != null) {
       return found;
     }
     shadowPipelineDescriptor.label = mask ? "flixel3d shadow mask" : "flixel3d shadow solid";
+    shadowPipelineDescriptor.vertex.entryPoint = skinned ? FlixelShadow.SKINNED_VERTEX_ENTRY
+        : FlixelShadow.VERTEX_ENTRY;
+    shadowPipelineDescriptor.vertex.buffers = skinned ? shadowSkinnedBuffers : shadowBuffers;
+    shadowPipelineDescriptor.vertex.bufferCount = skinned ? shadowSkinnedBuffers.length : 1;
     shadowPipelineDescriptor.layout = mask ? shadowMaskPipelineLayout : shadowSolidPipelineLayout;
     shadowPipelineDescriptor.vertex.module = shadowModule;
     shadowPipelineDescriptor.primitive.cullMode = cullMode(cull);
@@ -1327,13 +1343,27 @@ public final class FlixelRenderer3d {
     return found;
   }
 
+  private static int shadowPipelineIndex(boolean skinned, boolean mask, int cull, boolean mirrored) {
+    return (((skinned ? 2 : 0) + (mask ? 1 : 0)) * CULL_MODES + cull) * 2 + (mirrored ? 1 : 0);
+  }
+
   /**
-   * Returns whether the depth pass pipeline for a solid or cut-out mesh, a culling mode and a winding was built.
+   * Returns whether the depth pass pipeline for a plain solid or cut-out mesh, a culling mode and a winding was built.
    *
    * @return {@code true} when it is in the cache.
    */
   boolean hasShadowPipeline(boolean mask, int cull, boolean mirrored) {
-    return shadowPipelines[((mask ? CULL_MODES : 0) + cull) * 2 + (mirrored ? 1 : 0)] != null;
+    return hasShadowPipeline(false, mask, cull, mirrored);
+  }
+
+  /**
+   * Returns whether the depth pass pipeline for a skinned or plain, solid or cut-out mesh, a culling mode and a winding
+   * was built.
+   *
+   * @return {@code true} when it is in the cache.
+   */
+  boolean hasShadowPipeline(boolean skinned, boolean mask, int cull, boolean mirrored) {
+    return shadowPipelines[shadowPipelineIndex(skinned, mask, cull, mirrored)] != null;
   }
 
   // Returns the bind group every solid caster shares, rebuilding it after the ring grew.
@@ -1348,8 +1378,9 @@ public final class FlixelRenderer3d {
     groupDescriptor.reset();
     groupDescriptor.label = "flixel3d shadow solid";
     groupDescriptor.layout = shadowSolidLayout;
-    groupDescriptor.entryCount = 2;
+    groupDescriptor.entryCount = 3;
     setRingEntries(groupDescriptor.entries, FlixelShadow.FRAME_SIZE);
+    setJointsGroupEntry(groupDescriptor.entries[2]);
     shadowSolidGroup = device.createBindGroup(groupDescriptor);
     shadowSolidRing = ring;
     return shadowSolidGroup;
@@ -1376,9 +1407,10 @@ public final class FlixelRenderer3d {
     groupDescriptor.reset();
     groupDescriptor.label = "flixel3d shadow material";
     groupDescriptor.layout = shadowMaskLayout;
-    groupDescriptor.entryCount = 5;
+    groupDescriptor.entryCount = 6;
     GpuBindGroupEntry[] entries = groupDescriptor.entries;
     setRingEntries(entries, FlixelShadow.FRAME_SIZE);
+    setJointsGroupEntry(entries[5]);
     entries[2].binding = 2;
     entries[2].buffer = material.materialBuffer;
     entries[2].offset = 0L;
@@ -1405,6 +1437,14 @@ public final class FlixelRenderer3d {
     entries[1].buffer = ring;
     entries[1].offset = 0L;
     entries[1].size = FlixelWgsl3d.OBJECT_SIZE;
+  }
+
+  // Fills a bind group entry with the joint matrices' window of the ring.
+  private void setJointsGroupEntry(GpuBindGroupEntry entry) {
+    entry.binding = FlixelWgsl3d.JOINTS_BINDING;
+    entry.buffer = ring;
+    entry.offset = 0L;
+    entry.size = FlixelWgsl3d.JOINTS_SIZE;
   }
 
   private void growRing() {
@@ -1736,10 +1776,7 @@ public final class FlixelRenderer3d {
       entries[FlixelWgsl3d.SHADOW_MAP_BINDING].textureView = shadowView;
       entries[FlixelWgsl3d.SHADOW_SAMPLER_BINDING].binding = FlixelWgsl3d.SHADOW_SAMPLER_BINDING;
       entries[FlixelWgsl3d.SHADOW_SAMPLER_BINDING].sampler = shadowSampler;
-      entries[FlixelWgsl3d.JOINTS_BINDING].binding = FlixelWgsl3d.JOINTS_BINDING;
-      entries[FlixelWgsl3d.JOINTS_BINDING].buffer = ring;
-      entries[FlixelWgsl3d.JOINTS_BINDING].offset = 0L;
-      entries[FlixelWgsl3d.JOINTS_BINDING].size = FlixelWgsl3d.JOINTS_SIZE;
+      setJointsGroupEntry(entries[FlixelWgsl3d.JOINTS_BINDING]);
       group = device.createBindGroup(groupDescriptor);
       material.frameworkGroups[slot] = group;
       material.boundSamplers[slot] = sampler;
@@ -2042,6 +2079,12 @@ public final class FlixelRenderer3d {
     entry.visibility = GpuShaderStage.FRAGMENT;
     entry.texture.sampleType = GpuTextureSampleType.FLOAT;
     entry.texture.viewDimension = GpuTextureViewDimension.D2;
+  }
+
+  // The joint matrices are a window of the ring with a dynamic offset, read only by the vertex stage.
+  private static void setJointsEntry(GpuBindGroupLayoutEntry entry) {
+    setUniformEntry(entry, FlixelWgsl3d.JOINTS_BINDING, FlixelWgsl3d.JOINTS_SIZE, true);
+    entry.visibility = GpuShaderStage.VERTEX;
   }
 
   private static void setUniformEntry(GpuBindGroupLayoutEntry entry, int binding, int size, boolean dynamic) {

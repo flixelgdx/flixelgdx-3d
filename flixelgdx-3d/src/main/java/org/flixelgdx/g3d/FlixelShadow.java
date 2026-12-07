@@ -88,6 +88,9 @@ final class FlixelShadow {
   /** The vertex entry point of {@link #DEPTH_SOURCE}. */
   static final String VERTEX_ENTRY = "flixel3d_shadow_vs";
 
+  /** The vertex entry point of {@link #DEPTH_SOURCE} for skinned meshes, which bends them like the scene pass does. */
+  static final String SKINNED_VERTEX_ENTRY = "flixel3d_shadow_vs_skinned";
+
   /** The fragment entry point of {@link #DEPTH_SOURCE}, only used by cut-out ({@code MASK}) materials. */
   static final String FRAGMENT_ENTRY = "flixel3d_shadow_fs";
 
@@ -96,6 +99,7 @@ final class FlixelShadow {
    * scene's own shaders (only their first members), so the renderer reuses the object's uniform slice code. Solid
    * meshes are drawn without a fragment stage at all; cut-out meshes run the fragment stage, which throws away the
    * pixels whose alpha is below the material's cutoff, exactly like the alpha-mode entry point of the scene pass.
+   * Skinned meshes read the same joint matrices as the scene pass at binding 11, so their shadows follow the pose.
    */
   static final String DEPTH_SOURCE = """
       // The FlixelGDX 3D shadow map pass: only how far every surface is from the light is written.
@@ -126,6 +130,12 @@ final class FlixelShadow {
       @group(0) @binding(3) var shadowTexture: texture_2d<f32>;
       @group(0) @binding(4) var shadowSampler: sampler;
 
+      struct ShadowJoints {
+        matrices: array<mat4x4f, 256>,
+      }
+
+      @group(0) @binding(11) var<uniform> shadowJoints: ShadowJoints;
+
       struct ShadowVertexOutput {
         @builtin(position) position: vec4f,
         @location(0) uv: vec2f,
@@ -133,6 +143,18 @@ final class FlixelShadow {
 
       @vertex
       fn flixel3d_shadow_vs(@location(0) position: vec3f, @location(2) uv: vec2f) -> ShadowVertexOutput {
+        return shadow_output(position, uv);
+      }
+
+      @vertex
+      fn flixel3d_shadow_vs_skinned(@location(0) position: vec3f, @location(2) uv: vec2f,
+          @location(4) joints: vec4u, @location(5) weights: vec4f) -> ShadowVertexOutput {
+        let skin = shadowJoints.matrices[joints.x] * weights.x + shadowJoints.matrices[joints.y] * weights.y
+            + shadowJoints.matrices[joints.z] * weights.z + shadowJoints.matrices[joints.w] * weights.w;
+        return shadow_output((skin * vec4f(position, 1.0)).xyz, uv);
+      }
+
+      fn shadow_output(position: vec3f, uv: vec2f) -> ShadowVertexOutput {
         var out: ShadowVertexOutput;
         var clip = shadowFrame.viewProjection * (shadowObject.model * vec4f(position, 1.0));
         if (shadowFrame.flatten != 0u) {

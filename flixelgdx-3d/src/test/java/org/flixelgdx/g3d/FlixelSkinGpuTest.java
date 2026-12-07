@@ -28,6 +28,8 @@ import org.flixelgdx.asset.FlixelAssetManager;
 import org.flixelgdx.backend.gpu.FlixelGpuBootstrap;
 import org.flixelgdx.backend.gpu.FlixelGpuGraphics;
 import org.flixelgdx.graphics.FlixelGraphicsManager;
+import org.flixelgdx.graphics.FlixelImage;
+import org.flixelgdx.graphics.FlixelTexture;
 import org.flixelgdx.logging.FlixelDefaultLogger;
 import org.flixelgdx.logging.FlixelLogMode;
 import org.flixelgdx.logging.FlixelLogger;
@@ -214,6 +216,51 @@ class FlixelSkinGpuTest {
   }
 
   @Test
+  void skinnedMeshesCastShadowsThatFollowTheirPoseWithoutValidationErrors() {
+    FlixelImage image = new FlixelImage(2, 2);
+    image.fill(0xFFFFFF80);
+    FlixelTexture texture = gpu.createTexture(image);
+    FlixelMaterial[] materials = {
+        FlixelMaterial.lit(FlixelColor.WHITE),
+        FlixelMaterial.pbr(FlixelColor.WHITE).setDoubleSided(true),
+        FlixelMaterial.lit(FlixelColor.WHITE).setAlphaMode(FlixelMaterial.AlphaMode.MASK).setTexture(texture),
+        FlixelMaterial.lit(FlixelColor.WHITE).setAlphaMode(FlixelMaterial.AlphaMode.BLEND),
+    };
+    int count = 0;
+    for (FlixelMaterial material : materials) {
+      for (boolean tangents : new boolean[] { false, true }) {
+        FlixelModel model = strip(tangents, material).setPosition(count * 0.4f - 1.5f, 0f, 0f);
+        if (count % 3 == 2) {
+          model.setScale(-1f, 1f, 1f);
+        }
+        model.animation.play("Bend");
+        scene.add(model);
+        count++;
+      }
+    }
+    scene.add(new FlixelModel(FlixelMesh.plane(10f, 10f), FlixelMaterial.lit(FlixelColor.WHITE)));
+    scene.getLights().get(0).setCastShadows(true).setShadowMapSize(256);
+    assertFrameIsValid();
+    assertEquals(count - 2 + 1, renderer().getShadowFrameDraws(), "every strip but the blended ones, and the floor");
+    assertTrue(renderer().hasShadowPipeline(true, false, FlixelRenderer3d.CULL_BACK, false));
+    assertTrue(renderer().hasShadowPipeline(true, false, FlixelRenderer3d.CULL_NONE, false));
+    assertTrue(renderer().hasShadowPipeline(true, true, FlixelRenderer3d.CULL_BACK, false), "the cut-out strip");
+    assertTrue(renderer().hasShadowPipeline(true, true, FlixelRenderer3d.CULL_BACK, true),
+        "the mirrored cut-out strip");
+    assertFalse(renderer().hasShadowPipeline(false, false, FlixelRenderer3d.CULL_NONE, false),
+        "no plain mesh is double-sided");
+    for (int frame = 0; frame < 3; frame++) {
+      scene.update(0.3f);
+      assertFrameIsValid();
+    }
+    scene.addLight(FlixelLight.spot(0f, 4f, 2f, 0f, -1f, -0.5f).setCastShadows(true));
+    scene.getLights().get(0).setCastShadows(false);
+    assertFrameIsValid();
+    assertTrue(renderer().getShadowFrameDraws() > 0, "a spot light's map sees the strips too");
+    texture.destroy();
+  }
+
+  @Test
   void aBentStripThatLeftTheViewIsCulledByItsJointBoxes() {
     FlixelModel model = strip(false, FlixelMaterial.lit(FlixelColor.WHITE));
     scene.add(model);
@@ -241,6 +288,7 @@ class FlixelSkinGpuTest {
           .setPosition(1.5f, 0f, 0f);
       scene.add(man);
       scene.add(fox);
+      scene.getLights().get(0).setCastShadows(true).setShadowMapSize(512);
       FlixelModelData foxData = fox.getModelData();
       assertNotNull(foxData);
       assertEquals(3, foxData.getClipCount());
@@ -251,6 +299,7 @@ class FlixelSkinGpuTest {
           scene.update(0.3f);
           assertFrameIsValid();
           assertTrue(renderer().getFrameDraws() >= 2, "both models are drawn");
+          assertTrue(renderer().getShadowFrameDraws() >= 2, "both models cast shadows");
         }
       }
     } finally {
