@@ -79,6 +79,16 @@ import java.util.Objects;
  * {@link #draw3d(FlixelRenderer3d)} then draws every mesh of every node in the file's default scene with that node's
  * world matrix. The nodes are not added to the scene: the model draws them, and they draw nothing on their own.
  *
+ * <h2>Animations</h2>
+ *
+ * <p>Clips stored in the file (a walk, a jump, a blink) play with {@link #animation}, which moves the model's nodes
+ * every {@link #update(float)}:
+ *
+ * <pre>{@code
+ * FlixelModel fox = new FlixelModel().loadModel(Flixel.files.internal("models/fox.glb"));
+ * fox.animation.play("Run");
+ * }</pre>
+ *
  * <h2>Hitbox</h2>
  *
  * <p>Like a sprite that takes the size of its graphic, a model sizes its hitbox (see {@link FlixelObject3d}) to the
@@ -100,6 +110,20 @@ public class FlixelModel extends FlixelObject3d {
   private static final FlixelMatrix SCRATCH_INVERSE = new FlixelMatrix();
   private static final FlixelRay LOCAL_RAY = new FlixelRay();
   private static final FlixelVector3 SCRATCH_VECTOR = new FlixelVector3();
+
+  /**
+   * Plays the animation clips of the loaded model file on this model, like a sprite's {@code animation} plays its
+   * frames. Each model has its own, so models of the same file can play different clips at different times.
+   *
+   * <pre>{@code
+   * fox.animation.play("Run");          // Loops.
+   * fox.animation.play("Walk", 0.25f);  // Blends from the run into a walk over a quarter of a second.
+   * }</pre>
+   *
+   * <p>It does nothing until a file with animations is loaded. {@link #update(float)} moves it forward.
+   */
+  @NotNull
+  public final FlixelModelAnimationController animation = new FlixelModelAnimationController(this);
 
   @Nullable
   private FlixelMesh mesh;
@@ -187,6 +211,18 @@ public class FlixelModel extends FlixelObject3d {
       useData(FlixelModelData.load(file), null, true);
     }
     return this;
+  }
+
+  /**
+   * Updates the model like any {@link FlixelObject3d} (arcade motion and the touching flags), then moves its animation
+   * forward ({@link #animation}), which poses the nodes of a loaded file.
+   *
+   * @param elapsed Seconds elapsed since the last frame.
+   */
+  @Override
+  public void update(float elapsed) {
+    super.update(elapsed);
+    animation.update(elapsed);
   }
 
   /**
@@ -462,12 +498,16 @@ public class FlixelModel extends FlixelObject3d {
     FlixelModelNode[] created = new FlixelModelNode[count];
     float[] trs = new float[10];
     FlixelQuaternion rotation = new FlixelQuaternion();
+    float[] weights = loaded.getRestWeights();
+    int[] starts = loaded.getMorphWeightStarts();
     for (int i = 0; i < count; i++) {
-      FlixelModelNode node = new FlixelModelNode(this, i, loaded.getNodeName(i), loaded.getNodeMesh(i));
+      int meshIndex = loaded.getNodeMesh(i);
+      FlixelModelNode node = new FlixelModelNode(this, i, loaded.getNodeName(i), meshIndex);
       loaded.getNodeTransform(i, trs);
       node.setPosition(trs[0], trs[1], trs[2]);
       node.setRotation(rotation.set(trs[3], trs[4], trs[5], trs[6]));
       node.setScale(trs[7], trs[8], trs[9]);
+      node.initMorphWeights(weights, starts[i], meshIndex >= 0 ? loaded.getMorphTargetCount(meshIndex) : 0);
       created[i] = node;
     }
     for (int i = 0; i < count; i++) {
@@ -480,10 +520,12 @@ public class FlixelModel extends FlixelObject3d {
       parts[p] = loaded.getPrimitiveMaterial(p);
     }
     partMaterials = parts;
+    animation.attach(loaded);
     updateHitbox();
   }
 
   private void releaseData() {
+    animation.detach();
     for (FlixelModelNode node : nodes) {
       node.destroy();
     }

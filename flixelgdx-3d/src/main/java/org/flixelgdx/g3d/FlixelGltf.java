@@ -592,8 +592,10 @@ final class FlixelGltf {
         primOut[at++] = readPrimitive(object(prims.get(p), "mesh " + i + " primitive " + p), "mesh " + i
             + " primitive " + p);
       }
-      meshOut[i] = new FlixelGltf.Mesh(mesh.getString("name", null), first, prims.getSize(),
-          targetCount(prims, "mesh " + i));
+      // The default weights of the morph targets, 0 unless the mesh gives them.
+      float[] weights = new float[targetCount(prims, "mesh " + i)];
+      floats(mesh, "weights", weights, "mesh " + i);
+      meshOut[i] = new FlixelGltf.Mesh(mesh.getString("name", null), first, prims.getSize(), weights);
     }
     return new MeshList(meshOut, primOut);
   }
@@ -817,8 +819,17 @@ final class FlixelGltf {
         trs[8] = s[1];
         trs[9] = s[2];
       }
-      out[i] = new FlixelGltf.Node(node.getString("name", null), index(node, "mesh", meshes.length, what), parents[i],
-          node.getInt("skin", -1), trs);
+      int mesh = index(node, "mesh", meshes.length, what);
+      float[] weights = null;
+      if (node.has("weights")) {
+        if (mesh < 0) {
+          throw fail(what + " has morph target weights but no mesh.");
+        }
+        weights = new float[meshes[mesh].targets()];
+        floats(node, "weights", weights, what);
+      }
+      out[i] = new FlixelGltf.Node(node.getString("name", null), mesh, parents[i], node.getInt("skin", -1), trs,
+          weights);
     }
     return out;
   }
@@ -1338,10 +1349,15 @@ final class FlixelGltf {
   }
 
   /**
-   * A glTF mesh: a name, the range of its primitives in {@link FlixelGltf#primitives}, and the number of morph targets
-   * each of them has.
+   * A glTF mesh: a name, the range of its primitives in {@link FlixelGltf#primitives}, and the default weight of each of
+   * its morph targets (every primitive has the same number of them).
    */
-  record Mesh(@Nullable String name, int first, int count, int targets) {
+  record Mesh(@Nullable String name, int first, int count, float[] weights) {
+
+    /** Returns the number of morph targets of each primitive. */
+    int targets() {
+      return weights.length;
+    }
   }
 
   /** One primitive, already in the extension's vertex layout, with its tangents or null and its material or -1. */
@@ -1397,8 +1413,11 @@ final class FlixelGltf {
   record Image(@Nullable String name, @Nullable FlixelImage decoded, @Nullable String path) {
   }
 
-  /** A node: its name, mesh, parent, skin, and transform as translation, rotation (x, y, z, w) and scale. */
-  record Node(@Nullable String name, int mesh, int parent, int skin, float[] trs) {
+  /**
+   * A node: its name, mesh, parent, skin, transform as translation, rotation (x, y, z, w) and scale, and the morph
+   * target weights that replace its mesh's default ones, or null.
+   */
+  record Node(@Nullable String name, int mesh, int parent, int skin, float[] trs, float @Nullable [] weights) {
   }
 
   /** The meshes and primitives, read together. */

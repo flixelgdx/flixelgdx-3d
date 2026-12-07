@@ -94,6 +94,8 @@ public final class FlixelModelData implements FlixelDestroyable {
   private final int[] nodeParents;
   private final int[] nodeSkins;
   private final float[] nodeTransforms;
+  private final float[] nodeWeights;
+  private final int[] nodeWeightStarts;
   private final int[] roots;
   private final FlixelModelClip[] clips;
   private final String[] clipNames;
@@ -191,6 +193,22 @@ public final class FlixelModelData implements FlixelDestroyable {
       nodeParents[i] = node.parent();
       nodeSkins[i] = node.skin();
       System.arraycopy(node.trs(), 0, nodeTransforms, i * 10, 10);
+    }
+    // The morph target weights of every node with a mesh, one after another: its own, or else its mesh's defaults.
+    nodeWeightStarts = new int[nodeCount];
+    int weightCount = 0;
+    for (int i = 0; i < nodeCount; i++) {
+      nodeWeightStarts[i] = weightCount;
+      weightCount += nodeMeshes[i] >= 0 ? meshTargets[nodeMeshes[i]] : 0;
+    }
+    nodeWeights = new float[weightCount];
+    for (int i = 0; i < nodeCount; i++) {
+      int mesh = nodeMeshes[i];
+      if (mesh >= 0) {
+        float[] own = gltf.nodes[i].weights();
+        float[] source = own != null ? own : gltf.meshes[mesh].weights();
+        System.arraycopy(source, 0, nodeWeights, nodeWeightStarts[i], source.length);
+      }
     }
     roots = gltf.roots;
     nodeInScene = new boolean[nodeCount];
@@ -589,7 +607,7 @@ public final class FlixelModelData implements FlixelDestroyable {
 
   /**
    * Returns an animation clip of the file. Clips are shared by every model showing this file and never change; each
-   * model plays them at its own time with its animation controller.
+   * model plays them at its own time with {@link FlixelModel#animation}.
    *
    * @param clip The clip index, from 0 to {@link #getClipCount()} minus 1.
    * @return The clip.
@@ -633,6 +651,37 @@ public final class FlixelModelData implements FlixelDestroyable {
    */
   public int getTextureCount() {
     return textureCount;
+  }
+
+  /**
+   * Returns the transforms of every node as the file gives them, {@value FlixelModelClip#POSE_FLOATS} floats per node
+   * in the order of {@link #getNodeTransform(int, float[])}. The array belongs to the data: read it, but do not change
+   * it.
+   *
+   * @return The rest pose.
+   */
+  float[] getRestPose() {
+    return nodeTransforms;
+  }
+
+  /**
+   * Returns the morph target weights of every node as the file gives them, starting at
+   * {@link #getMorphWeightStarts()} for each node. The array belongs to the data: read it, but do not change it.
+   *
+   * @return The rest weights.
+   */
+  float[] getRestWeights() {
+    return nodeWeights;
+  }
+
+  /**
+   * Returns where the morph target weights of each node start in {@link #getRestWeights()}. A node has as many weights
+   * as its mesh has morph targets.
+   *
+   * @return The start of each node's weights.
+   */
+  int[] getMorphWeightStarts() {
+    return nodeWeightStarts;
   }
 
   public boolean isDestroyed() {

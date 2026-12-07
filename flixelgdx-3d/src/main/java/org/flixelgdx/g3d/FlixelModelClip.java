@@ -34,7 +34,7 @@ import org.jetbrains.annotations.Nullable;
  * how far its mesh leans toward each of its morph targets. Each line lists a few moments (key times) with a value for
  * each, and the player fills in the moments between them. The sheet itself never changes, so every model showing the
  * same file shares one copy of it; each model plays it at its own time through its
- * animation controller.
+ * {@link FlixelModelAnimationController}.
  *
  * <pre>{@code
  * FlixelModel fox = new FlixelModel().loadModel(Flixel.files.internal("models/fox.glb"));
@@ -352,7 +352,7 @@ public final class FlixelModelClip {
   }
 
   /**
-   * Returns the index of the clip in the file, which can also be used to play it.
+   * Returns the index of the clip in the file, which {@link FlixelModelAnimationController#play(int)} also takes.
    *
    * @return The clip index.
    */
