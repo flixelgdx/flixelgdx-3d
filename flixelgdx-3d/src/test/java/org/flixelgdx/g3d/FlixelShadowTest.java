@@ -206,4 +206,36 @@ class FlixelShadowTest {
     float[] v = shadow.view.val;
     assertEquals(-down.y, v[FlixelMatrix.M21], 1e-4f, "the map looks along the light's world direction");
   }
+
+  @Test
+  void aSpotMapLooksFromTheLightAlongItsConeUpToItsRange() {
+    FlixelLight torch = FlixelLight.spot(0f, 4f, 0f, 0f, -1f, 0f, 10f, 30f).setRange(8f);
+    FlixelShadow shadow = new FlixelShadow();
+    shadow.fitSpot(torch, 512);
+    assertTrue(shadow.perspective);
+    assertEquals(512, shadow.size);
+    float[] below = clip(shadow.viewProjection, 0f, 0f, 0f);
+    assertEquals(0f, below[0], EPS, "straight below the light is the middle of the map");
+    assertEquals(0f, below[1], EPS);
+    assertTrue(below[2] > 0f && below[2] < 1f);
+    float edge = 4f * (float) Math.tan(Math.toRadians(30.0));
+    float[] rim = clip(shadow.viewProjection, edge, 0f, 0f);
+    assertTrue(Math.abs(rim[0]) < 1f && Math.abs(rim[0]) > 0.9f, "the outer cone is just inside the map: " + rim[0]);
+    assertSame(FlixelFrustum.Result.OUTSIDE, shadow.frustum.testSphere(0f, 6f, 0f, 0.5f), "behind the light");
+    assertSame(FlixelFrustum.Result.OUTSIDE, shadow.frustum.testSphere(0f, -6f, 0f, 0.5f), "past the range");
+    assertSame(FlixelFrustum.Result.INSIDE, shadow.frustum.testSphere(0f, 1f, 0f, 0.5f));
+    float tan = (float) Math.tan(Math.toRadians(31.0));
+    assertEquals(2f * tan / 512f, shadow.texelSize, 1e-6f, "one map pixel per meter of distance");
+  }
+
+  @Test
+  void aSpotLightWithoutARangeReachesItsShadowDistanceAndAWideConeIsCapped() {
+    FlixelLight torch = FlixelLight.spot(0f, 0f, 0f, 1f, 0f, 0f, 60f, 90f).setShadowDistance(5f);
+    FlixelShadow shadow = new FlixelShadow();
+    shadow.fitSpot(torch, 128);
+    assertSame(FlixelFrustum.Result.INSIDE, shadow.frustum.testSphere(4f, 0f, 0f, 0.5f));
+    assertSame(FlixelFrustum.Result.OUTSIDE, shadow.frustum.testSphere(7f, 0f, 0f, 0.5f));
+    float tan = (float) Math.tan(Math.toRadians(FlixelShadow.MAX_SPOT_FOV * 0.5));
+    assertEquals(2f * tan / 128f, shadow.texelSize, 1e-5f);
+  }
 }

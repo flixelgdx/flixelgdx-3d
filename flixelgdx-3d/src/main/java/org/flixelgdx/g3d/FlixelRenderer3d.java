@@ -784,7 +784,7 @@ public final class FlixelRenderer3d {
   /**
    * Returns which of the lights picked by the last {@link #pickLights(FlixelArray, float, float, float)} draws its
    * shadows: the first one (in the order they were picked, which keeps the order directional lights were added in)
-   * that is a directional light and casts shadows.
+   * that is a directional light and casts shadows, or else the first such spot light. Point lights cast none.
    *
    * @param lights The scene's lights.
    * @param count How many lights were picked.
@@ -794,6 +794,12 @@ public final class FlixelRenderer3d {
     for (int i = 0; i < count; i++) {
       FlixelLight light = lights.get(lightOrder[i]);
       if (light.isCastShadows() && light.getType() == FlixelLight.Type.DIRECTIONAL) {
+        return i;
+      }
+    }
+    for (int i = 0; i < count; i++) {
+      FlixelLight light = lights.get(lightOrder[i]);
+      if (light.isCastShadows() && light.getType() == FlixelLight.Type.SPOT) {
         return i;
       }
     }
@@ -812,7 +818,11 @@ public final class FlixelRenderer3d {
   private boolean renderShadows(FlixelScene3d target, FlixelCamera3d camera, FlixelLight light,
       @Nullable GpuCommandEncoder encoder) {
     int size = light.getShadowMapSize();
-    shadow.fitDirectional(light, camera, size);
+    if (light.getType() == FlixelLight.Type.SPOT) {
+      shadow.fitSpot(light, size);
+    } else {
+      shadow.fitDirectional(light, camera, size);
+    }
     boolean record = encoder != null;
     if (record) {
       if (!prepareShadowObjects()) {

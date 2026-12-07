@@ -1123,4 +1123,24 @@ class FlixelScene3dGpuTest {
     assertFrameIsValid();
     assertEquals(-1, renderer().getFrameWord(at + 64), "no light casts shadows");
   }
+
+  @Test
+  void aSpotLightCastsShadowsOnEveryKindOfMaterialWithoutValidationErrors() {
+    scene.getLights().get(0).setCastShadows(false);
+    scene.addLight(FlixelLight.spot(0f, 3f, 0f, 0f, -1f, 0f, 20f, 35f).setIntensity(10f).setRange(10f)
+        .setCastShadows(true).setShadowMapSize(128));
+    FlixelMesh box = FlixelMesh.box(0.5f);
+    scene.add(new FlixelModel(box, FlixelMaterial.lit(FlixelColor.WHITE), 0f, 1f, 0f));
+    scene.add(new FlixelModel(box, FlixelMaterial.toon(FlixelColor.RED), 1f, 0f, 0f));
+    scene.add(new FlixelModel(box, FlixelMaterial.pbr(FlixelColor.GREEN).setAlphaMode(FlixelMaterial.AlphaMode.MASK),
+        -1f, 0f, 0f));
+    scene.add(new FlixelModel(FlixelMesh.plane(6f, 6f), FlixelMaterial.lit(FlixelColor.GRAY), 0f, -0.5f, 0f));
+    assertFrameIsValid();
+    assertEquals(4, renderer().getShadowFrameDraws());
+    assertEquals(1, renderer().getFrameWord(FlixelWgsl3d.SHADOW_OFFSET + 64), "the spot light is the second light");
+    assertEquals(1, renderer().getFrameWord(FlixelWgsl3d.SHADOW_OFFSET + 68), "its map is a perspective one");
+    scene.getLights().get(1).setCastShadows(false);
+    assertFrameIsValid();
+    box.destroy();
+  }
 }

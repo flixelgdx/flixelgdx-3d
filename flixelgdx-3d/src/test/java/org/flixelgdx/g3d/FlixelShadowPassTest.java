@@ -165,4 +165,27 @@ class FlixelShadowPassTest {
     assertEquals(1, withSprite);
     assertEquals(0, renderer.getShadowDrawCount());
   }
+
+  @Test
+  void aSpotLightCastsShadowsWhenNoDirectionalLightDoes() {
+    sun.setCastShadows(false);
+    FlixelLight torch = scene.addLight(FlixelLight.spot(0f, 4f, 0f, 0f, -1f, 0f).setCastShadows(true));
+    FlixelArray<FlixelLight> lights = scene.getLights();
+    int count = renderer.pickLights(lights, 0f, 0f, 0f);
+    assertSame(torch, lights.get(renderer.getPickedLight(renderer.chooseShadowLight(lights, count))));
+    sun.setCastShadows(true);
+    count = renderer.pickLights(lights, 0f, 0f, 0f);
+    assertSame(sun, lights.get(renderer.getPickedLight(renderer.chooseShadowLight(lights, count))),
+        "a directional light wins over a spot light");
+    sun.setCastShadows(false);
+    FlixelMaterial lit = FlixelMaterial.lit(FlixelColor.WHITE);
+    FlixelMaterial outside = FlixelMaterial.lit(FlixelColor.RED);
+    scene.add(new FlixelModel(FlixelMesh.box(1f), lit));
+    scene.add(new FlixelModel(FlixelMesh.box(1f), outside, 0f, 10f, 0f));
+    renderer.countScene(scene);
+    assertTrue(renderer.getShadow().perspective);
+    assertEquals(1, renderer.shadowLog.getSize());
+    assertSame(lit, renderer.shadowLog.get(0));
+    assertEquals(1, renderer.getShadowCulledCount(), "the box above the light is outside its cone");
+  }
 }

@@ -26,6 +26,7 @@ package org.flixelgdx.g3d;
 import org.flixelgdx.g3d.math.FlixelFrustum;
 import org.flixelgdx.g3d.math.FlixelMatrix3d;
 import org.flixelgdx.g3d.math.FlixelVector3;
+import org.flixelgdx.math.FlixelMath;
 import org.flixelgdx.math.FlixelMatrix;
 import org.jetbrains.annotations.NotNull;
 
@@ -52,11 +53,27 @@ import org.jetbrains.annotations.NotNull;
  * cast their shadows into it: the depth pass flattens them onto the near side of the map ("pancaking") instead of
  * clipping them away, and the culling frustum reaches {@value #CULL_REACH} meters further toward the light, so they are
  * not skipped either.
+ *
+ * <h2>Spot lights</h2>
+ *
+ * <p>A spot light's camera is a perspective camera at the light, looking along its direction, with a field of view a
+ * little wider than its outer cone (at most {@value #MAX_SPOT_FOV} degrees, so a cone wider than about 80 degrees
+ * is only shadowed in its middle). It sees from {@value #SPOT_NEAR} meters to the light's range, or to its shadow
+ * distance when it has no range. The map does not depend on the scene's camera, so it never shimmers.
  */
 final class FlixelShadow {
 
   /** How far past the covered sphere, toward a directional light, objects are still kept as shadow casters. */
   static final float CULL_REACH = 1000f;
+
+  /** The near plane of a spot light's shadow camera, in meters from the light. */
+  static final float SPOT_NEAR = 0.05f;
+
+  /** The widest field of view of a spot light's shadow camera, in degrees. */
+  static final float MAX_SPOT_FOV = 160f;
+
+  /** How much wider than its cone a spot light's shadow camera sees, in degrees, so the edge of the cone is covered. */
+  static final float SPOT_MARGIN = 2f;
 
   /**
    * The weights of the shadow filter along one axis. The filter tests the 3 by 3 map pixels around a point and adds
@@ -143,7 +160,7 @@ final class FlixelShadow {
   final FlixelMatrix projection = new FlixelMatrix();
   final FlixelMatrix viewProjection = new FlixelMatrix();
   final FlixelFrustum frustum = new FlixelFrustum();
-  // The width of one map pixel in meters for a directional light.
+  // The width of one map pixel in meters for a directional light, or per meter of distance for a spot light.
   float texelSize;
   int size;
   private final FlixelMatrix scratch = new FlixelMatrix();
@@ -223,6 +240,32 @@ final class FlixelShadow {
     texelSize = texel;
     size = mapSize;
     perspective = false;
+  }
+
+  /**
+   * Aims the shadow camera of a spot light along its cone, as the class description explains.
+   *
+   * @param light The spot light.
+   * @param mapSize The number of pixels on each side of the shadow map.
+   */
+  void fitSpot(@NotNull FlixelLight light, int mapSize) {
+    FlixelVector3 direction = light.getWorldDirection(vector);
+    float dx = direction.x;
+    float dy = direction.y;
+    float dz = direction.z;
+    FlixelVector3 position = light.getWorldPosition(vector);
+    boolean vertical = Math.abs(dy) > 0.99f;
+    FlixelMatrix3d.lookAt(position.x, position.y, position.z, position.x + dx, position.y + dy, position.z + dz, 0f,
+        vertical ? 0f : 1f, vertical ? -1f : 0f, view);
+    float fov = Math.min(2f * light.getOuterCone() + SPOT_MARGIN, MAX_SPOT_FOV) * FlixelMath.DEG_TO_RAD;
+    float far = light.getRange() > 0f ? light.getRange() : light.getShadowDistance();
+    far = Math.max(far, SPOT_NEAR * 2f);
+    FlixelMatrix3d.perspectiveRad(fov, 1f, SPOT_NEAR, far, true, projection);
+    FlixelMatrix3d.mul(projection, view, viewProjection);
+    frustum.set(viewProjection, true);
+    texelSize = 2f * (float) Math.tan(fov * 0.5f) / mapSize;
+    size = mapSize;
+    perspective = true;
   }
 
   /**
