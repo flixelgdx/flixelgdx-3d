@@ -140,6 +140,35 @@ final class TestShaders {
       }
       """;
 
+  static final String INSTANCED = """
+      @vertex
+      fn vs_main(in: Flixel3dVertexInput) -> Flixel3dVertexOutput {
+        let world = flixelObject.model * vec4f(in.position, 1.0);
+        return flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, in.normal, flixel3d_uv(in.uv));
+      }
+
+      @vertex
+      fn vs_instanced(in: Flixel3dVertexInput, inst: Flixel3dInstance) -> Flixel3dVertexOutput {
+        let world = flixelObject.model * (flixel3d_instance_matrix(inst) * vec4f(in.position * 0.5, 1.0));
+        var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, in.normal, flixel3d_uv(in.uv));
+        out.instanceTint = inst.tint;
+        return out;
+      }
+
+      @vertex
+      fn vs_sprite_batch(in: Flixel3dVertexInput, sprite: Flixel3dSpriteInstance) -> Flixel3dVertexOutput {
+        let world = vec4f(flixel3d_sprite_corner(in.position.xy, sprite), 1.0);
+        var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, flixelObject.normal[2], in.uv);
+        out.instanceTint = sprite.tint;
+        return out;
+      }
+
+      @fragment
+      fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
+        return flixel3d_base_color(flixel3d_texture_uv(in)) * in.instanceTint;
+      }
+      """;
+
   static final String BROKEN = """
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {

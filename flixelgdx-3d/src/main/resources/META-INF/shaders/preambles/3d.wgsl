@@ -35,6 +35,14 @@
 // before placing it. A shader file may define a vertex entry point named vs_skinned for skinned meshes; when it defines
 // vs_main but no vs_skinned, its vs_main draws skinned meshes unbent, in the pose they were modeled in.
 //
+// Instanced draws (FlixelInstancedModel) draw many copies of one mesh at once. Each copy reads its own matrix rows and tint
+// from a vertex buffer that steps once per instance, at locations 6 to 9 (Flixel3dInstance), and uses flixel3d_vs_instanced
+// (or flixel3d_vs_instanced_tangent). Sprite batches (FlixelSpriteBatch3d) read one sprite per instance at locations 6 to
+// 10 (Flixel3dSpriteInstance) and use flixel3d_vs_sprite_batch. A shader file may define vs_instanced and vs_sprite_batch
+// for them; when it defines vs_main but not these, its vs_main is used and every copy is drawn at the same place. The
+// tint of each copy reaches the fragment stage as instanceTint (white in every other draw), and the built-in shaders
+// multiply their base color by it; a custom fs_main does the same to support instance tints.
+//
 // fs_main returns a plain color and never has to think about the material's alpha mode. The renderer adds its own
 // fragment entry point after the file, which calls fs_main, lowers the color to the scene's color depth with
 // flixel3d_dither(...), and then keeps the color opaque, cuts out pixels below the alpha cutoff
@@ -242,6 +250,9 @@ struct Flixel3dVertexOutput {
   // The tangent in world space, with the handedness sign in w, for normal maps. Only flixel3d_vs_tangent fills it; it
   // is zero for meshes without tangents, and shaders then work it out from screen-space derivatives.
   @location(4) tangent: vec4f,
+  // The tint of the instance being drawn, as it appears on screen (sRGB), with straight alpha. It is white in draws that
+  // are not instanced (flixel3d_vertex_output(...) sets it), so multiplying the base color by it is always safe.
+  @location(5) instanceTint: vec4f,
 }
 
 @vertex
@@ -313,6 +324,102 @@ fn flixel3d_skin_matrix(joints: vec4u, weights: vec4f) -> mat4x4f {
       + flixelJoints.matrices[joints.z] * weights.z + flixelJoints.matrices[joints.w] * weights.w;
 }
 
+// One copy of an instanced draw: the first three rows of the matrix that places the mesh inside the instanced model (the
+// fourth row is always 0, 0, 0, 1), and the copy's tint. They come from a vertex buffer that steps once per instance.
+struct Flixel3dInstance {
+  @location(6) row0: vec4f,
+  @location(7) row1: vec4f,
+  @location(8) row2: vec4f,
+  @location(9) tint: vec4f,
+}
+
+// One sprite of a sprite batch, from a vertex buffer that steps once per sprite. The quad's corners (0 to 1 in x and y)
+// are spread over rect along the batch's right and up axes (the first two columns of flixelObject.normal, which a sprite
+// batch fills with its billboard axes and the picture's normal).
+struct Flixel3dSpriteInstance {
+  // Where the sprite's anchor is, in the batch's own space.
+  @location(6) anchor: vec3f,
+  // The picture in meters from the anchor: its left and bottom edges in xy, its width and height in zw.
+  @location(7) rect: vec4f,
+  // The two rows of the texture coordinate transform that shows the sprite's frame, like flixelObject.uvU and uvV.
+  @location(8) uvU: vec3f,
+  @location(9) uvV: vec3f,
+  // The sprite's tint, as it appears on screen (sRGB), with straight alpha.
+  @location(10) tint: vec4f,
+}
+
+// The default vertex entry point for instanced draws: like flixel3d_vs, with the instance's matrix applied inside the
+// model's own (world = model * instance * position), and its tint handed on as instanceTint.
+@vertex
+fn flixel3d_vs_instanced(in: Flixel3dVertexInput, inst: Flixel3dInstance) -> Flixel3dVertexOutput {
+  let world = flixelObject.model * (flixel3d_instance_matrix(inst) * vec4f(in.position, 1.0));
+  let normal = flixelObject.normal * (flixel3d_instance_normal_matrix(inst) * in.normal);
+  var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+  out.instanceTint = inst.tint;
+  return out;
+}
+
+// The default vertex entry point for instanced draws of meshes that carry tangents, like flixel3d_vs_tangent.
+@vertex
+fn flixel3d_vs_instanced_tangent(in: Flixel3dTangentVertexInput, inst: Flixel3dInstance) -> Flixel3dVertexOutput {
+  let local = flixel3d_instance_matrix(inst);
+  let world = flixelObject.model * (local * vec4f(in.position, 1.0));
+  let normal = flixelObject.normal * (flixel3d_instance_normal_matrix(inst) * in.normal);
+  var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, normal, flixel3d_uv(in.uv));
+  let tangent = (flixelObject.model * (local * vec4f(in.tangent.xyz, 0.0))).xyz;
+  let mirror = flixel3d_mirror_sign() * flixel3d_instance_mirror_sign(inst);
+  out.tangent = vec4f(tangent, select(1.0, -1.0, in.tangent.w < 0.0) * mirror);
+  out.instanceTint = inst.tint;
+  return out;
+}
+
+// The default vertex entry point for sprite batches: the corner of the shared quad is placed on the sprite's rectangle,
+// along the batch's billboard axes, around the sprite's anchor, and the texture coordinate shows the sprite's frame.
+@vertex
+fn flixel3d_vs_sprite_batch(in: Flixel3dVertexInput, sprite: Flixel3dSpriteInstance) -> Flixel3dVertexOutput {
+  let world = vec4f(flixel3d_sprite_corner(in.position.xy, sprite), 1.0);
+  let p = vec3f(in.uv, 1.0);
+  let uv = vec2f(dot(sprite.uvU, p), dot(sprite.uvV, p));
+  var out = flixel3d_vertex_output(flixelFrame.viewProjection * world, world.xyz, flixelObject.normal[2], uv);
+  out.instanceTint = sprite.tint;
+  return out;
+}
+
+// Returns the world position of a corner of a batched sprite: corner is the quad's own position, from (0, 0) at the
+// bottom-left to (1, 1) at the top-right. FlixelSpriteBatch3d.getSpriteCorner(...) is the same math in Java.
+fn flixel3d_sprite_corner(corner: vec2f, sprite: Flixel3dSpriteInstance) -> vec3f {
+  let anchor = (flixelObject.model * vec4f(sprite.anchor, 1.0)).xyz;
+  let offset = sprite.rect.xy + corner * sprite.rect.zw;
+  return anchor + flixelObject.normal[0] * offset.x + flixelObject.normal[1] * offset.y;
+}
+
+// Returns the matrix that places the mesh of one instance inside the instanced model.
+fn flixel3d_instance_matrix(inst: Flixel3dInstance) -> mat4x4f {
+  return transpose(mat4x4f(inst.row0, inst.row1, inst.row2, vec4f(0.0, 0.0, 0.0, 1.0)));
+}
+
+// Returns the matrix that turns the normals of one instance: the inverse transpose of its matrix, worked out here from
+// the cofactors of its upper 3x3 part (three cross products) divided by its determinant. It is exact for any scale,
+// even a different one on each axis, so instances need no normal matrix of their own in the vertex buffer.
+fn flixel3d_instance_normal_matrix(inst: Flixel3dInstance) -> mat3x3f {
+  let c0 = vec3f(inst.row0.x, inst.row1.x, inst.row2.x);
+  let c1 = vec3f(inst.row0.y, inst.row1.y, inst.row2.y);
+  let c2 = vec3f(inst.row0.z, inst.row1.z, inst.row2.z);
+  let x = cross(c1, c2);
+  let det = dot(c0, x);
+  // A matrix squashed flat has no inverse; its copy covers no pixels, so any finite normal does.
+  let scale = select(1.0 / det, 1.0, abs(det) < 1e-20);
+  return mat3x3f(x, cross(c2, c0), cross(c0, c1)) * scale;
+}
+
+// Returns -1 when the matrix of an instance mirrors it (an odd number of negative scales), and 1 otherwise.
+fn flixel3d_instance_mirror_sign(inst: Flixel3dInstance) -> f32 {
+  let c0 = vec3f(inst.row0.x, inst.row1.x, inst.row2.x);
+  let c1 = vec3f(inst.row0.y, inst.row1.y, inst.row2.y);
+  let c2 = vec3f(inst.row0.z, inst.row1.z, inst.row2.z);
+  return select(1.0, -1.0, dot(c0, cross(c1, c2)) < 0.0);
+}
+
 // Returns -1 when the model matrix mirrors the object (an odd number of negative scales), and 1 otherwise.
 fn flixel3d_mirror_sign() -> f32 {
   let m = flixelObject.model;
@@ -330,6 +437,7 @@ fn flixel3d_vertex_output(clip: vec4f, worldPosition: vec3f, normal: vec3f, uv: 
   out.uv = uv;
   out.affineUv = vec3f(uv * out.position.w, out.position.w);
   out.tangent = vec4f(0.0);
+  out.instanceTint = vec4f(1.0);
   return out;
 }
 

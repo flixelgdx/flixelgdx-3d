@@ -252,6 +252,52 @@ class FlixelWgsl3dTest {
   }
 
   @Test
+  void theInstancedAndSpriteBatchEntriesAreTheFilesOwnOrItsVsMainOrThePreamblesOnes() {
+    assertEquals(FlixelWgsl3d.DEFAULT_INSTANCED_VERTEX_ENTRY, FlixelWgsl3d.instancedVertexEntryOf("fn fs_main() {}"));
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.instancedVertexEntryOf("@vertex fn vs_main() {}"));
+    assertEquals(FlixelWgsl3d.INSTANCED_VERTEX_ENTRY,
+        FlixelWgsl3d.instancedVertexEntryOf("@vertex fn vs_main() {} @vertex fn vs_instanced() {}"));
+    assertEquals(FlixelWgsl3d.DEFAULT_SPRITE_BATCH_VERTEX_ENTRY,
+        FlixelWgsl3d.spriteBatchVertexEntryOf("// fn vs_sprite_batch() {}"));
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.spriteBatchVertexEntryOf("@vertex fn vs_main() {}"));
+    assertEquals(FlixelWgsl3d.SPRITE_BATCH_VERTEX_ENTRY,
+        FlixelWgsl3d.spriteBatchVertexEntryOf("@vertex fn vs_main() {} @vertex fn vs_sprite_batch() {}"));
+    for (String entry : new String[] { FlixelWgsl3d.DEFAULT_INSTANCED_VERTEX_ENTRY,
+        FlixelWgsl3d.INSTANCED_TANGENT_VERTEX_ENTRY, FlixelWgsl3d.DEFAULT_SPRITE_BATCH_VERTEX_ENTRY }) {
+      assertTrue(FlixelWgsl3d.PREAMBLE.contains("@vertex\nfn " + entry + "("), entry);
+    }
+  }
+
+  @Test
+  void theInstanceStructsMatchTheStridesAndLocationsTheRendererUses() {
+    int at = FlixelWgsl3d.INSTANCE_LOCATION;
+    for (int i = 0; i < 3; i++) {
+      assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + (at + i) + ") row" + i + ": vec4f,"), "row " + i);
+    }
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + (at + 3) + ") tint: vec4f,"));
+    assertEquals(4 * 16, FlixelWgsl3d.INSTANCE_STRIDE, "three rows and a tint");
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + at + ") anchor: vec3f,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + (at + 1) + ") rect: vec4f,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + (at + 2) + ") uvU: vec3f,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + (at + 3) + ") uvV: vec3f,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(" + (at + 4) + ") tint: vec4f,"));
+    assertEquals(12 + 16 + 12 + 12 + 16, FlixelWgsl3d.SPRITE_INSTANCE_STRIDE);
+    assertTrue(at > FlixelWgsl3d.WEIGHTS_LOCATION, "instances never share a location with a skin");
+  }
+
+  @Test
+  void everyDrawHandsAnInstanceTintThatTheBuiltInShadersMultiplyIn() {
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("@location(5) instanceTint: vec4f,"));
+    assertTrue(FlixelWgsl3d.PREAMBLE.contains("out.instanceTint = vec4f(1.0);"), "white outside instanced draws");
+    for (FlixelShader3d shader : new FlixelShader3d[] { FlixelShader3d.unlit(), FlixelShader3d.lit(),
+        FlixelShader3d.toon(), FlixelShader3d.pbr() }) {
+      assertTrue(shader.getSource().contains("* in.instanceTint"), shader.getLabel());
+      assertEquals(FlixelWgsl3d.DEFAULT_INSTANCED_VERTEX_ENTRY, shader.getInstancedVertexEntry());
+      assertEquals(FlixelWgsl3d.DEFAULT_SPRITE_BATCH_VERTEX_ENTRY, shader.getSpriteBatchVertexEntry());
+    }
+  }
+
+  @Test
   void theSkinnedVertexEntryIsTheFilesOwnOrItsVsMainOrThePreamblesOne() {
     assertEquals(FlixelWgsl3d.DEFAULT_SKINNED_VERTEX_ENTRY, FlixelWgsl3d.skinnedVertexEntryOf("fn fs_main() {}"));
     assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.skinnedVertexEntryOf("@vertex fn vs_main() {}"));

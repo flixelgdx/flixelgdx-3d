@@ -67,7 +67,7 @@ public final class FlixelShader3d {
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        return flixel3d_apply_fog(flixel3d_base_color(flixel3d_texture_uv(in)), in.worldPosition);
+        return flixel3d_apply_fog(flixel3d_base_color(flixel3d_texture_uv(in)) * in.instanceTint, in.worldPosition);
       }
       """;
 
@@ -78,7 +78,7 @@ public final class FlixelShader3d {
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        let base = flixel3d_base_color(flixel3d_texture_uv(in));
+        let base = flixel3d_base_color(flixel3d_texture_uv(in)) * in.instanceTint;
         let light = flixel3d_light(in.normal, in.worldPosition);
         let lit = vec4f(flixel3d_to_srgb(flixel3d_to_linear(base.rgb) * light), base.a);
         return flixel3d_apply_fog(lit, in.worldPosition);
@@ -92,7 +92,7 @@ public final class FlixelShader3d {
 
       @fragment
       fn fs_main(in: Flixel3dVertexOutput) -> @location(0) vec4f {
-        let base = flixel3d_base_color(flixel3d_texture_uv(in));
+        let base = flixel3d_base_color(flixel3d_texture_uv(in)) * in.instanceTint;
         let light = flixel3d_toon_light(in.normal, in.worldPosition, flixelMaterial.bands);
         let rim = flixel3d_rim(in.normal, in.worldPosition, flixelMaterial.rimWidth);
         let glow = flixel3d_to_linear(flixelMaterial.rimColor.rgb) * flixelMaterial.rimColor.a * rim;
@@ -111,7 +111,7 @@ public final class FlixelShader3d {
       @fragment
       fn fs_main(in: Flixel3dVertexOutput, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
         let uv = flixel3d_texture_uv(in);
-        let base = flixel3d_base_color(uv);
+        let base = flixel3d_base_color(uv) * in.instanceTint;
         let surface = textureSample(flixelMetallicRoughnessTexture, flixelSampler, uv);
         let occlusionSample = textureSample(flixelOcclusionTexture, flixelSampler, uv).r;
         let emissiveSample = textureSample(flixelEmissiveTexture, flixelSampler, uv).rgb;
@@ -196,11 +196,14 @@ public final class FlixelShader3d {
   private final String label;
   private final String vertexEntry;
   private final String skinnedVertexEntry;
+  private final String instancedVertexEntry;
+  private final String spriteBatchVertexEntry;
   private final String fragmentEntry;
   private final FlixelWgslLayout layout;
 
   private volatile boolean failed;
   private boolean destroyed;
+  private boolean instancedWarned;
 
   /**
    * Creates a shader from WGSL text.
@@ -226,6 +229,8 @@ public final class FlixelShader3d {
     this.label = Objects.requireNonNull(label, "The shader label cannot be null.");
     this.vertexEntry = FlixelWgsl3d.vertexEntryOf(source);
     this.skinnedVertexEntry = FlixelWgsl3d.skinnedVertexEntryOf(source);
+    this.instancedVertexEntry = FlixelWgsl3d.instancedVertexEntryOf(source);
+    this.spriteBatchVertexEntry = FlixelWgsl3d.spriteBatchVertexEntryOf(source);
     this.fragmentEntry = FlixelWgsl3d.fragmentEntryOf(source);
     FlixelWgslLayout parsed = FlixelWgslLayout.EMPTY;
     try {
@@ -411,6 +416,21 @@ public final class FlixelShader3d {
   }
 
   /**
+   * Logs a warning, once per shader, that its {@code vs_main} draws an instanced model or a sprite batch: it does not
+   * read the instance buffer, so every copy lands at the same place. Defining {@code vs_instanced} or
+   * {@code vs_sprite_batch} fixes it.
+   */
+  void warnNotInstanced() {
+    if (instancedWarned) {
+      return;
+    }
+    instancedWarned = true;
+    Flixel.warn("3D shader '{}' has a {} but no {} or {}, so it draws every instance of an instanced model or sprite"
+        + " batch at the same place.", label, FlixelWgsl3d.VERTEX_ENTRY, FlixelWgsl3d.INSTANCED_VERTEX_ENTRY,
+        FlixelWgsl3d.SPRITE_BATCH_VERTEX_ENTRY);
+  }
+
+  /**
    * Returns whether the renderer's alpha-mode entry point wraps this shader's {@code fs_main}.
    *
    * @return {@code true} when the material's alpha mode is applied in the shader, including cutting out pixels.
@@ -448,6 +468,26 @@ public final class FlixelShader3d {
    */
   public @NotNull String getSkinnedVertexEntry() {
     return skinnedVertexEntry;
+  }
+
+  /**
+   * Returns the vertex entry point the GPU runs for instanced draws of meshes without tangents.
+   *
+   * @return {@code vs_instanced} when the file defines it, else {@code vs_main} when the file defines that (which
+   *     draws every copy at the same place), else the preamble's {@code flixel3d_vs_instanced}.
+   */
+  public @NotNull String getInstancedVertexEntry() {
+    return instancedVertexEntry;
+  }
+
+  /**
+   * Returns the vertex entry point the GPU runs for sprite batches.
+   *
+   * @return {@code vs_sprite_batch} when the file defines it, else {@code vs_main} when the file defines that (which
+   *     draws every sprite at the same place), else the preamble's {@code flixel3d_vs_sprite_batch}.
+   */
+  public @NotNull String getSpriteBatchVertexEntry() {
+    return spriteBatchVertexEntry;
   }
 
   /**

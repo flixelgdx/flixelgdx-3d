@@ -303,6 +303,42 @@ class FlixelRenderer3dTest {
   }
 
   @Test
+  void instancedDrawsPickTheirOwnLayoutsEntriesAndPipelineKeys() {
+    FlixelShader3d lit = FlixelShader3d.lit();
+    FlixelInstanceBuffer rows = new FlixelInstanceBuffer(16, FlixelInstanceBuffer.KIND_MODEL);
+    FlixelInstanceBuffer sprites = new FlixelInstanceBuffer(17, FlixelInstanceBuffer.KIND_SPRITE);
+    FlixelMesh plain = FlixelMesh.box(1f);
+    FlixelMesh tangents = FlixelMesh.box(1f).generateTangents();
+    assertEquals(FlixelRenderer3d.LAYOUT_INSTANCED, FlixelRenderer3d.layoutOf(plain, -1L, rows));
+    assertEquals(FlixelRenderer3d.LAYOUT_INSTANCED_TANGENT, FlixelRenderer3d.layoutOf(tangents, 0L, rows));
+    assertEquals(FlixelRenderer3d.LAYOUT_SPRITES, FlixelRenderer3d.layoutOf(tangents, -1L, sprites));
+    assertEquals(FlixelRenderer3d.LAYOUT_TANGENT, FlixelRenderer3d.layoutOf(tangents, -1L, null));
+    assertEquals(FlixelWgsl3d.DEFAULT_INSTANCED_VERTEX_ENTRY,
+        FlixelRenderer3d.vertexEntryFor(lit, FlixelRenderer3d.LAYOUT_INSTANCED));
+    assertEquals(FlixelWgsl3d.INSTANCED_TANGENT_VERTEX_ENTRY,
+        FlixelRenderer3d.vertexEntryFor(lit, FlixelRenderer3d.LAYOUT_INSTANCED_TANGENT));
+    assertEquals(FlixelWgsl3d.DEFAULT_SPRITE_BATCH_VERTEX_ENTRY,
+        FlixelRenderer3d.vertexEntryFor(lit, FlixelRenderer3d.LAYOUT_SPRITES));
+    FlixelShader3d own = new FlixelShader3d(TestShaders.INSTANCED, "instanced");
+    assertEquals(FlixelWgsl3d.INSTANCED_VERTEX_ENTRY,
+        FlixelRenderer3d.vertexEntryFor(own, FlixelRenderer3d.LAYOUT_INSTANCED_TANGENT), "a file's own entry is kept");
+    assertEquals(FlixelWgsl3d.SPRITE_BATCH_VERTEX_ENTRY,
+        FlixelRenderer3d.vertexEntryFor(own, FlixelRenderer3d.LAYOUT_SPRITES));
+    FlixelShader3d wave = new FlixelShader3d(TestShaders.WAVE, "wave");
+    assertEquals(FlixelWgsl3d.VERTEX_ENTRY, FlixelRenderer3d.vertexEntryFor(wave, FlixelRenderer3d.LAYOUT_INSTANCED));
+    long first = FlixelRenderer3d.pipelineKey(lit, FlixelRenderer3d.LAYOUT_INSTANCED, FlixelRenderer3d.CULL_BACK,
+        false, FlixelMaterial.AlphaMode.OPAQUE);
+    for (int layout = FlixelRenderer3d.LAYOUT_PLAIN; layout <= FlixelRenderer3d.LAYOUT_SPRITES; layout++) {
+      if (layout != FlixelRenderer3d.LAYOUT_INSTANCED) {
+        assertNotEquals(first, FlixelRenderer3d.pipelineKey(lit, layout, FlixelRenderer3d.CULL_BACK, false,
+            FlixelMaterial.AlphaMode.OPAQUE), "layout " + layout);
+      }
+    }
+    own.destroy();
+    wave.destroy();
+  }
+
+  @Test
   void upToEightLightsAreSentInTheOrderTheyWereAdded() {
     FlixelRenderer3d renderer = new FlixelRenderer3d();
     FlixelArray<FlixelLight> lights = new FlixelArray<>(FlixelLight[]::new);
